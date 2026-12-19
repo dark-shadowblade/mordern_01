@@ -487,30 +487,46 @@ private class StudyApi(private val context: Context) {
         return null
     }
 
-    suspend fun syncBatchData(id: String) {
-        // Save the hierarchy and every material category separately. The full
-        // request path (including type=) is the SQLite cache key.
-        val subjects = list(get("/batch/" + id + "/subject"), "subjects")
+    suspend fun syncBatchData(id: String, onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }) {
+        var completed = 0
+        var total = 1
+        var failed = 0
+        suspend fun fetch(path: String, label: String, required: Boolean = false): Any? {
+            total++
+            onProgress(label, completed, total)
+            return try {
+                val result = get(path)
+                completed++
+                onProgress(label, completed, total)
+                result
+            } catch (e: Exception) {
+                failed++
+                completed++
+                onProgress("$label (unavailable)", completed, total)
+                if (required) throw e
+                null
+            }
+        }
+        val subjects = list(fetch("/batch/$id/subject", "Loading subjects", true), "subjects")
         for (subject in subjects) {
-            val subjectPath = "/batch/" + id + "/subject/" + enc(subject.id)
-            val chapters = list(get(subjectPath + "/chapter"), "chapters")
+            val subjectPath = "/batch/$id/subject/" + enc(subject.id)
+            val chaptersPayload = fetch(subjectPath + "/chapter", "Loading " + subject.title + " chapters")
+            val chapters = runCatching { list(chaptersPayload, "chapters") }.getOrDefault(emptyList())
             for (chapter in chapters) {
                 val chapterPath = subjectPath + "/chapter/" + enc(chapter.id)
                 for (contentType in listOf("videos", "notes", "DppNotes", "DppVideos")) {
-                    val items = list(get(chapterPath + "/content?type=" + enc(contentType)), "contents")
-                    // Cache lecture detail payloads (including stream URLs) as well,
-                    // so previously listed lessons can be opened after key expiry.
+                    val label = "Caching " + subject.title + " • " + chapter.title + " • " + contentType
+                    val payload = fetch(chapterPath + "/content?type=" + enc(contentType), label)
+                    val items = runCatching { list(payload, "contents") }.getOrDefault(emptyList())
                     if (contentType == "videos" || contentType == "DppVideos") {
-                        for (item in items) {
-                            runCatching { get(chapterPath + "/content/" + enc(item.id)) }
-                        }
+                        for (item in items) fetch(chapterPath + "/content/" + enc(item.id), "Caching " + item.title + " details")
                     }
                 }
             }
         }
-        context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
-            .putLong("batch_last_updated_" + id, System.currentTimeMillis())
-            .apply()
+        onProgress(if (failed == 0) "Cache complete" else "Cache complete with " + failed + " unavailable requests", completed, total.coerceAtLeast(completed))
+        if (failed == 0) context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
+            .putLong("batch_last_updated_" + id, System.currentTimeMillis()).apply()
     }
     private fun first(obj: JSONObject, vararg keys: String): String? =
         keys.firstNotNullOfOrNull { key -> obj.optString(key).takeIf { it.isNotBlank() && it != "null" } }
