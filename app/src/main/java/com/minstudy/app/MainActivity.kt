@@ -268,7 +268,6 @@ private class StudyApi(private val context: Context) {
                 val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
                     val message = "HTTP $code: $body"
-                    if (code == 401) prefs.edit().remove("api_key").remove("api_key_expiry").apply()
                     if ((code == 429 || code in 500..599) && attempt < 2) {
                         lastError = java.io.IOException(message)
                         delay(400L * (attempt + 1))
@@ -447,28 +446,33 @@ private class StudyApi(private val context: Context) {
         try {
             val existingResponse = get(subjectPath, candidate, cacheResponse = false)
             return list(existingResponse, "subjects").size
-        } catch (_: Exception) {
-            // Not active for this batch yet; activate it before retrying.
+        } catch (e: Exception) {
+            // Only an explicit authentication rejection means activation is needed.
+            // A 404, 5xx, timeout, malformed response, or unrelated API error must
+            // remain visible; treating every failure as an inactive key hid the cause.
+            val status = Regex("""HTTP\s+(\d{3})""").find(e.message.orEmpty())
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (status != 401 && status != 403) {
+                val statusLabel = status?.let { " (HTTP " + it + ")" } ?: ""
+                val detail = e.message?.takeIf { it.isNotBlank() } ?: "Unknown API error"
+                throw IllegalStateException("API key check failed" + statusLabel + ": " + detail, e)
+            }
         }
 
-        onStatus("Key not active. Activating...")
+        onStatus("API requires activation. Activating key...")
         try {
             activateKey(candidate)
         } catch (e: Exception) {
-            val detail = e.message?.takeIf { it.isNotBlank() }
-            throw IllegalStateException(
-                if (detail == null) "Key activation failed. Please generate a new API key."
-                else "Key activation failed. Please generate a new API key. ($detail)"
-            )
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "The server returned no error details"
+            throw IllegalStateException("Key activation failed: " + detail, e)
         }
-        onStatus("Loading batch with activated key...")
+        onStatus("Checking access after activation...")
         return try {
             val activatedResponse = get(subjectPath, candidate, cacheResponse = false)
             list(activatedResponse, "subjects").size
         } catch (e: Exception) {
-            throw IllegalStateException(
-                "Key activation succeeded, but batch access failed. Please generate a new API key."
-            )
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "Unknown API error"
+            throw IllegalStateException("Activation request completed, but API access check failed: " + detail, e)
         }
     }
 
@@ -865,7 +869,10 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                     }
                 }
             } catch (e: Exception) {
-                keyStatus = "Key verification failed. Tap Generate and paste a new key."
+                // Show the real server/network response instead of asking users
+                // to generate another key for every kind of failure.
+                keyStatus = e.message?.takeIf { it.isNotBlank() }
+                    ?: "Key verification failed for an unknown reason."
             }
         }
     }
