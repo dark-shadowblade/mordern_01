@@ -221,6 +221,11 @@ private class StudyApi(private val context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalStateException) {
+                if (cacheBatchId != null) {
+                    BatchApiCache(context).read(cacheBatchId, path)?.let { cached ->
+                        return@withContext JSONTokener(cached).nextValue()
+                    }
+                }
                 throw e
             } catch (e: Exception) {
                 lastError = e
