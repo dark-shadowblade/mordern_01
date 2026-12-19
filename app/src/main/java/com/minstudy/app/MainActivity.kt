@@ -223,7 +223,10 @@ private class StudyApi(private val context: Context) {
             } catch (e: IllegalStateException) {
                 if (cacheBatchId != null) {
                     BatchApiCache(context).read(cacheBatchId, path)?.let { cached ->
-                        return@withContext JSONTokener(cached).nextValue()
+                        val cachedPayload = JSONTokener(cached).nextValue()
+                        return@withContext if (cachedPayload is JSONObject && unwrapData) {
+                            cachedPayload.opt("data")?.takeUnless { it == JSONObject.NULL } ?: cachedPayload
+                        } else cachedPayload
                     }
                 }
                 throw e
