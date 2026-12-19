@@ -206,9 +206,9 @@ internal class BatchApiCache(private val context: Context) {
                     }
                     val savedIds = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
                         .getStringSet("saved_batch_ids", emptySet()) ?: emptySet()
-                    val onlyVerificationProbe = id == BATCH_ONE && id !in savedIds &&
+                    val onlyVerificationProbe = id == "6a0eb0a7f33c042849418636" && id !in savedIds &&
                         db.rawQuery("SELECT request_path FROM api_responses", null).use { cursor ->
-                            cursor.moveToFirst() && cursor.getString(0) == "/batch/$BATCH_ONE/subject" && !cursor.moveToNext()
+                            cursor.moveToFirst() && cursor.getString(0) == "/batch/6a0eb0a7f33c042849418636/subject" && !cursor.moveToNext()
                         }
                     if (onlyVerificationProbe) {
                         file.delete()
