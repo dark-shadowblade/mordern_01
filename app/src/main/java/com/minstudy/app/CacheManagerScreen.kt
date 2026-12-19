@@ -212,6 +212,7 @@ private fun scanCacheEntries(root: File): List<CacheEntry> {
                         }
                     }
                 }
+                if (id.length !in 8..64 || !id.matches(Regex("[A-Za-z0-9_-]+")) || id.equals("search", true)) return@use null
                 CacheEntry(folder.name, dbFile, count, dbFile.length(), id, updated)
             }
         }.getOrNull()
@@ -234,7 +235,7 @@ private fun importBatchCache(context: Context, uri: Uri, root: File, fallbackBat
             db.rawQuery("SELECT metadata_key, metadata_value FROM cache_metadata", null).use { cursor ->
                 while (cursor.moveToNext()) metadata[cursor.getString(0)] = cursor.getString(1)
             }
-            val id = metadata["batch_id"]?.takeIf { it.isNotBlank() } ?: fallbackBatch?.id
+            val id = metadata["batch_id"]?.takeIf { it.isNotBlank() && it.length in 8..64 && it.matches(Regex("[A-Za-z0-9_-]+")) && !it.equals("search", true) } ?: fallbackBatch?.id
                 ?: throw IllegalArgumentException("This cache has no batch ID. Choose an existing batch first, then import again.")
             val name = metadata["batch_name"]?.takeIf { it.isNotBlank() } ?: fallbackBatch?.name ?: id
             importedBatch = BatchInfo(id, name)
