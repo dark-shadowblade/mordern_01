@@ -217,7 +217,7 @@ private class StudyApi(private val context: Context) {
 
     // Mirrors Mine-Study/index.html request(): validate the envelope, then
     // return json.data ?? json so callers receive the actual API payload.
-    suspend fun get(path: String, keyOverride: String? = null, unwrapData: Boolean = true, cacheResponse: Boolean = true, preferCache: Boolean = false): Any? = withContext(Dispatchers.IO) {
+    suspend fun get(path: String, keyOverride: String? = null, unwrapData: Boolean = true, cacheResponse: Boolean = true, preferCache: Boolean = false, forceNetwork: Boolean = false): Any? = withContext(Dispatchers.IO) {
         // Search and key-validation requests are transient, never batch cache data.
         val cacheBatchId = if (cacheResponse && !path.startsWith("/batch/search", ignoreCase = true)) {
             Regex("/batch/([^/?]+)").find(path)?.groupValues?.getOrNull(1)
@@ -237,7 +237,7 @@ private class StudyApi(private val context: Context) {
         // Detail responses are immutable for an existing lecture/resource ID.
         // Reuse them during incremental sync; list endpoints are still refreshed
         // to discover newly added chapters, lectures, notes and DPPs.
-        if (preferCache) readCached()?.let { return@withContext it }
+        if (preferCache || !forceNetwork) readCached()?.let { return@withContext it }
 
         // Offline: never wait through network timeouts. Use this batch's cache
         // immediately; if it has no matching response, report offline (not bad key).
@@ -268,6 +268,7 @@ private class StudyApi(private val context: Context) {
                 val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
                     val message = "HTTP $code: $body"
+                    if (code == 401) prefs.edit().remove("api_key").remove("api_key_expiry").apply()
                     if ((code == 429 || code in 500..599) && attempt < 2) {
                         lastError = java.io.IOException(message)
                         delay(400L * (attempt + 1))
@@ -540,7 +541,7 @@ private class StudyApi(private val context: Context) {
                 val expected = total.incrementAndGet()
                 onProgress(label, completed.get(), expected)
                 try {
-                    val result = get(path, preferCache = preferCache)
+                    val result = get(path, preferCache = preferCache, forceNetwork = !preferCache)
                     val done = completed.incrementAndGet()
                     onProgress(label, done, total.get())
                     result
@@ -701,7 +702,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
     var cacheSyncTotal by remember { mutableIntStateOf(0) }
 
     fun promptForFreshKeyIfMissing() {
-        if (api.apiKey.isBlank()) {
+        if (api.apiKey.isBlank() && hasValidatedInternet(context)) {
             apiKey = ""
             keyStatus = "A fresh API key is required to load data that is not in this batch's cache."
             showSettings = true
@@ -749,6 +750,48 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
             finally { busy = false }
         }
     }
+    // If connectivity returns after an offline session, refresh every saved
+    // batch automatically. Cached screens remain available while this runs.
+    var networkWasValidated by remember { mutableStateOf(hasValidatedInternet(context)) }
+    DisposableEffect(context, batch, savedBatchIds, api.apiKey) {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: android.net.Network) {
+                networkWasValidated = false
+            }
+            override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) {
+                val validated = capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (validated && !networkWasValidated) {
+                    networkWasValidated = true
+                    if (api.apiKey.isNotBlank()) {
+                        scope.launch {
+                            val ids = (savedBatchIds + batch).filter { it.isNotBlank() }.distinct()
+                            ids.forEach { id ->
+                                runCatching {
+                                    api.syncBatchData(id, knownSubjects = if (id == batch) subjects else null) { message, done, total ->
+                                        if (id == batch) {
+                                            cacheSyncBatchId = id
+                                            cacheSyncActive = true
+                                            cacheSyncMessage = message
+                                            cacheSyncCompleted = done
+                                            cacheSyncTotal = total
+                                        }
+                                    }
+                                }
+                            }
+                            cacheSyncActive = false
+                        }
+                    }
+                } else if (!validated) {
+                    networkWasValidated = false
+                }
+            }
+        }
+        runCatching { connectivity?.registerDefaultNetworkCallback(callback) }
+        onDispose { runCatching { connectivity?.unregisterNetworkCallback(callback) } }
+    }
+
     LaunchedEffect(Unit) {
         screen = "home"
         // Discover real batch databases first. A cache file is itself enough to
