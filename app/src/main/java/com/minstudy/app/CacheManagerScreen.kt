@@ -101,13 +101,13 @@ internal fun CacheManagerScreen(
             style = MaterialTheme.typography.bodySmall
         )
         if (batches.isEmpty()) {
-            Text("Add a batch before importing its cache file.", color = Color(0xFFFFC27A))
+            Text("Import a cache.db file to add its batch to My Batches automatically.", color = Color(0xFFFFC27A))
         } else {
-            Text("Import cache for", style = MaterialTheme.typography.labelMedium)
+            Text("Fallback batch for older cache files without batch identity", style = MaterialTheme.typography.labelMedium)
             var expanded by remember { mutableStateOf(false) }
             ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) {
                 OutlinedTextField(
-                    value = batches.firstOrNull { it.id == selectedBatch }?.name ?: "Select batch",
+                    value = batches.firstOrNull { it.id == selectedBatch }?.name ?: "Select fallback batch",
                     onValueChange = {},
                     readOnly = true,
                     modifier = Modifier.menuAnchor().fillMaxWidth(),
@@ -122,15 +122,15 @@ internal fun CacheManagerScreen(
                     }
                 }
             }
-            Button(
-                onClick = { importPicker.launch(arrayOf("application/octet-stream", "application/x-sqlite3", "*/*")) },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.FolderOpen, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Import cache.db")
-            }
+        }
+        Button(
+            onClick = { importPicker.launch(arrayOf("application/octet-stream", "application/x-sqlite3", "*/*")) },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.FolderOpen, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Import cache.db")
         }
         if (message.isNotBlank()) Text(message, color = Color(0xFFB9C7DF), style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
