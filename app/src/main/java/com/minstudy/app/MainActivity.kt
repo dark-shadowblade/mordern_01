@@ -2039,6 +2039,31 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                         onPrevious = { playLecture(currentItemIndex + 1) },
                         onNext = { playLecture(currentItemIndex - 1) },
                         onBack = { screen = "contents" },
+                        onRefreshStream = {
+                            val item = contents.getOrNull(currentItemIndex)
+                            val subject = selectedSubject
+                            val chapter = selectedChapter
+                            if (item != null && subject != null && chapter != null) {
+                                scope.launch {
+                                    try {
+                                        val detailPath = "/batch/" + api.batchId + "/subject/" + enc(subject.id) +
+                                            "/chapter/" + enc(chapter.id) + "/content/" + enc(item.id)
+                                        val refreshed = api.get(detailPath, forceNetwork = true)
+                                        val freshUrl = findStreamUrl(refreshed)
+                                        if (!freshUrl.isNullOrBlank() && freshUrl != currentVideo) {
+                                            currentVideo = freshUrl
+                                        } else if (!freshUrl.isNullOrBlank()) {
+                                            error = "The API returned the same video URL. It may be unavailable at the source."
+                                        } else {
+                                            error = "Could not refresh this lecture's video URL."
+                                        }
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "Could not refresh the video URL. Check your internet and API key."
+                                        promptForFreshKeyIfMissing()
+                                    }
+                                }
+                            }
+                        },
                         resources = lectureResources,
                         resourcesLoading = resourcesLoading,
                         onOpenResource = { resource -> openLectureResource(resource) },
@@ -2579,6 +2604,7 @@ private fun VideoScreen(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onBack: () -> Unit,
+    onRefreshStream: () -> Unit = {},
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false,
     downloadPercent: Int = 0,
@@ -2609,6 +2635,7 @@ private fun VideoScreen(
     var speedText by remember { mutableStateOf("1.25") }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var isPlaying by remember { mutableStateOf(true) }
+    var streamRefreshAttempted by remember(url, playbackKey) { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     var bufferingVisible by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -2668,8 +2695,14 @@ private fun VideoScreen(
                 if (state == com.google.android.exoplayer2.Player.STATE_ENDED && hasNext) onNext()
             }
             override fun onPlayerError(error: com.google.android.exoplayer2.PlaybackException) {
-                playerError = error.message ?: "Playback failed"
+                playerError = "Video source failed. Trying to refresh the lecture link…"
                 showControls = true
+                if (!streamRefreshAttempted) {
+                    streamRefreshAttempted = true
+                    onRefreshStream()
+                } else {
+                    playerError = error.message ?: "Playback failed"
+                }
             }
         }
         player.addListener(listener)
