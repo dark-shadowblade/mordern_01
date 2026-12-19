@@ -154,6 +154,15 @@ private fun BatchThumbnail(url: String, modifier: Modifier = Modifier) {
     }
 }
 
+private fun hasValidatedInternet(context: Context): Boolean {
+    val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        ?: return false
+    val network = connectivity.activeNetwork ?: return false
+    val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
+    return capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
+
 private class StudyApi(private val context: Context) {
     private val prefs = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
     var apiKey: String
@@ -182,13 +191,28 @@ private class StudyApi(private val context: Context) {
     suspend fun get(path: String, keyOverride: String? = null, unwrapData: Boolean = true): Any? = withContext(Dispatchers.IO) {
         val cacheBatchId = Regex("/batch/([^/?]+)").find(path)?.groupValues?.getOrNull(1)
         val requestKey = keyOverride ?: apiKey
-        if (requestKey.isBlank() && cacheBatchId != null) {
-            BatchApiCache(context).read(cacheBatchId, path)?.let { cached ->
-                val cachedPayload = JSONTokener(cached).nextValue()
-                return@withContext if (cachedPayload is JSONObject && unwrapData) {
-                    cachedPayload.opt("data")?.takeUnless { it == JSONObject.NULL } ?: cachedPayload
-                } else cachedPayload
-            }
+        val cache = cacheBatchId?.let { BatchApiCache(context) }
+        fun decodeCached(cached: String): Any? {
+            val payload = JSONTokener(cached).nextValue()
+            return if (payload is JSONObject && unwrapData) {
+                payload.opt("data")?.takeUnless { it == JSONObject.NULL } ?: payload
+            } else payload
+        }
+        fun readCached(): Any? = if (cacheBatchId == null || cache == null) null
+            else cache.read(cacheBatchId, path)?.let(::decodeCached)
+
+        // Offline: never wait through network timeouts. Use this batch's cache
+        // immediately; if it has no matching response, report offline (not bad key).
+        if (!hasValidatedInternet(context)) {
+            readCached()?.let { return@withContext it }
+            throw IllegalStateException("You're offline and this item is not cached yet. Connect to the internet to load it.")
+        }
+
+        // Online but without a currently valid key: cached content remains usable.
+        // A key is only needed when the requested response is not already cached.
+        if (requestKey.isBlank()) {
+            readCached()?.let { return@withContext it }
+            throw IllegalStateException("API key required to load uncached content. Add or renew your key in Settings.")
         }
         var lastError: Exception? = null
         repeat(3) { attempt ->
@@ -215,7 +239,7 @@ private class StudyApi(private val context: Context) {
                 }
                 // Match browser response.json(): the API may return an object or array.
                 val payload = JSONTokener(body).nextValue()
-                if (cacheBatchId != null) BatchApiCache(context).write(cacheBatchId, path, body)
+                if (cacheBatchId != null) cache?.write(cacheBatchId, path, body)
                 if (payload is JSONObject) {
                     if (payload.has("success") && !payload.optBoolean("success", true)) {
                         throw IllegalStateException(payload.optString("message", "API returned an error"))
@@ -226,14 +250,9 @@ private class StudyApi(private val context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalStateException) {
-                if (cacheBatchId != null) {
-                    BatchApiCache(context).read(cacheBatchId, path)?.let { cached ->
-                        val cachedPayload = JSONTokener(cached).nextValue()
-                        return@withContext if (cachedPayload is JSONObject && unwrapData) {
-                            cachedPayload.opt("data")?.takeUnless { it == JSONObject.NULL } ?: cachedPayload
-                        } else cachedPayload
-                    }
-                }
+                readCached()?.let { return@withContext it }
+                // Authentication failures with no cached response are surfaced
+                // unchanged so the UI can request a replacement key.
                 throw e
             } catch (e: Exception) {
                 lastError = e
@@ -243,14 +262,7 @@ private class StudyApi(private val context: Context) {
             }
         }
         // A cached response remains usable during outages even when a key is present.
-        if (cacheBatchId != null) {
-            BatchApiCache(context).read(cacheBatchId, path)?.let { cached ->
-                val cachedPayload = JSONTokener(cached).nextValue()
-                return@withContext if (cachedPayload is JSONObject && unwrapData) {
-                    cachedPayload.opt("data")?.takeUnless { it == JSONObject.NULL } ?: cachedPayload
-                } else cachedPayload
-            }
-        }
+        readCached()?.let { return@withContext it }
         throw IllegalStateException("Network request failed after 3 attempts: ${lastError?.message ?: "unknown network error"}", lastError)
     }
 
