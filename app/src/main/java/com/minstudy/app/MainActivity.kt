@@ -217,7 +217,7 @@ private class StudyApi(private val context: Context) {
 
     // Mirrors Mine-Study/index.html request(): validate the envelope, then
     // return json.data ?? json so callers receive the actual API payload.
-    suspend fun get(path: String, keyOverride: String? = null, unwrapData: Boolean = true, cacheResponse: Boolean = true): Any? = withContext(Dispatchers.IO) {
+    suspend fun get(path: String, keyOverride: String? = null, unwrapData: Boolean = true, cacheResponse: Boolean = true, preferCache: Boolean = false): Any? = withContext(Dispatchers.IO) {
         // Search and key-validation requests are transient, never batch cache data.
         val cacheBatchId = if (cacheResponse && !path.startsWith("/batch/search", ignoreCase = true)) {
             Regex("/batch/([^/?]+)").find(path)?.groupValues?.getOrNull(1)
@@ -233,6 +233,11 @@ private class StudyApi(private val context: Context) {
         }
         fun readCached(): Any? = if (cacheBatchId == null || cache == null) null
             else cache.read(cacheBatchId, path)?.let(::decodeCached)
+
+        // Detail responses are immutable for an existing lecture/resource ID.
+        // Reuse them during incremental sync; list endpoints are still refreshed
+        // to discover newly added chapters, lectures, notes and DPPs.
+        if (preferCache) readCached()?.let { return@withContext it }
 
         // Offline: never wait through network timeouts. Use this batch's cache
         // immediately; if it has no matching response, report offline (not bad key).
@@ -530,12 +535,12 @@ private class StudyApi(private val context: Context) {
         val failed = AtomicInteger(0)
         val networkSlots = Semaphore(4)
 
-        suspend fun fetch(path: String, label: String, required: Boolean = false): Any? =
+        suspend fun fetch(path: String, label: String, required: Boolean = false, preferCache: Boolean = false): Any? =
             networkSlots.withPermit {
                 val expected = total.incrementAndGet()
                 onProgress(label, completed.get(), expected)
                 try {
-                    val result = get(path)
+                    val result = get(path, preferCache = preferCache)
                     val done = completed.incrementAndGet()
                     onProgress(label, done, total.get())
                     result
@@ -592,7 +597,7 @@ private class StudyApi(private val context: Context) {
 
         coroutineScope {
             detailPaths.map { (_, item, path) ->
-                async { fetch(path, "Caching ${item.title} details") }
+                async { fetch(path, "Caching ${item.title} details", preferCache = true) }
             }.awaitAll()
         }
 
