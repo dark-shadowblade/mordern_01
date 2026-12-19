@@ -1034,8 +1034,18 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
         scope.launch {
             busy = true
             error = ""
+            val previousBatchId = api.batchId
             try {
+                // Register the actual batch name before the first response is cached.
+                saveBatchInfo(info)
+                api.batchId = info.id
+                BatchApiCache(context).ensureBatchCache(info.id)
                 val foundSubjects = api.list(api.get("/batch/${info.id}/subject"), "subjects")
+
+                // Warm the newly added batch immediately. Optional resource
+                // endpoints may fail independently; successful responses stay cached.
+                runCatching { api.syncBatchData(info.id) }
+
                 batch = info.id
                 api.batchId = info.id
                 saveBatchInfo(info)
@@ -1049,6 +1059,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 loadedContentsBatch = ""
                 screen = "home"
             } catch (e: Exception) {
+                api.batchId = previousBatchId
                 error = if (api.apiKey.isBlank()) "Your API key has expired or is missing. Generate a new key in Settings to add this batch." else (e.message ?: "Could not open this batch")
                 promptForFreshKeyIfMissing()
             } finally { busy = false }
@@ -1063,9 +1074,8 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
             return
         }
         val existing = savedBatchInfo[id] ?: BatchInfo(id, "Manual batch")
-        val isFirstBatch = batch.isBlank()
-        saveBatchInfo(existing)
-        if (isFirstBatch) openBatch(existing)
+        // Every added batch is opened once so its cache is created automatically.
+        openBatch(existing)
         manualBatchId = ""
         batchSearchError = ""
         Toast.makeText(context, "Batch added to My batches", Toast.LENGTH_SHORT).show()
