@@ -196,13 +196,10 @@ private class StudyApi(private val context: Context) {
     private val prefs = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
     var apiKey: String
         get() {
-            val key = prefs.getString("api_key", "") ?: ""
-            val expiry = prefs.getLong("api_key_expiry", 0L)
-            if (key.isNotBlank() && (expiry == 0L || System.currentTimeMillis() >= expiry)) {
-                prefs.edit().remove("api_key").remove("api_key_expiry").apply()
-                return ""
-            }
-            return key
+            // Keep the last supplied key even after its estimated 24-hour window.
+            // The server is authoritative about expiry; a 401 triggers reactivation
+            // and the user must not lose the key merely because the local clock elapsed.
+            return prefs.getString("api_key", "") ?: ""
         }
         set(value) {
             val clean = value.trim()
@@ -422,10 +419,11 @@ private class StudyApi(private val context: Context) {
         return link
     }
 
-    suspend fun activateKey(candidate: String) {
+    suspend fun activateKey(candidate: String, force: Boolean = false) {
         if (candidate.isBlank()) throw IllegalStateException("Enter an API key first")
-        // A saved key has already completed activation; do not activate it again.
-        if (candidate.trim() == apiKey) return
+        // A previously saved key may now be expired/revoked. Verification can
+        // force activation after the server explicitly rejects that same key.
+        if (!force && candidate.trim() == apiKey) return
         // Activation is a first-party server operation. Do not send an existing
         // x-api-key header; the candidate is supplied only as the encoded query parameter.
         val response = get("/auth/activate?key=${enc(candidate)}", "", unwrapData = false, cacheResponse = false) as? JSONObject
@@ -437,20 +435,19 @@ private class StudyApi(private val context: Context) {
 
     suspend fun verifyKey(candidate: String, onStatus: (String) -> Unit = {}): Int {
         if (candidate.isBlank()) throw IllegalStateException("Enter an API key first")
-        // Keep the legacy target only for API-key validation; it is never
-        // selected, saved, or shown as a user's batch.
-        val subjectPath = "/batch/${batchId.ifBlank { BATCH_ONE }}/subject"
 
-        // Check first: a key may already be activated even after app data is cleared.
-        onStatus("Checking whether API key is already activated...")
+        // Validate against the same batch-search endpoint used by the app's
+        // All Batches screen. A selected/legacy batch may be deleted or
+        // inaccessible and must not cause a valid API key to appear invalid.
+        val validationPath = "/batch/search/v2?cohortId=635b83410a47c70011ca5ffb&exam=UPSC&page=1"
+
+        onStatus("Checking API key access...")
         try {
-            val existingResponse = get(subjectPath, candidate, cacheResponse = false)
-            return list(existingResponse, "subjects").size
+            get(validationPath, candidate, unwrapData = false, cacheResponse = false)
+            return 0
         } catch (e: Exception) {
             // Only an explicit authentication rejection means activation is needed.
-            // A 404, 5xx, timeout, malformed response, or unrelated API error must
-            // remain visible; treating every failure as an inactive key hid the cause.
-            val status = Regex("""HTTP\s+(\d{3})""").find(e.message.orEmpty())
+            val status = Regex("""HTTP\\s+(\\d{3})""").find(e.message.orEmpty())
                 ?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (status != 401 && status != 403) {
                 val statusLabel = status?.let { " (HTTP " + it + ")" } ?: ""
@@ -461,18 +458,19 @@ private class StudyApi(private val context: Context) {
 
         onStatus("API requires activation. Activating key...")
         try {
-            activateKey(candidate)
+            activateKey(candidate, force = true)
         } catch (e: Exception) {
             val detail = e.message?.takeIf { it.isNotBlank() } ?: "The server returned no error details"
             throw IllegalStateException("Key activation failed: " + detail, e)
         }
-        onStatus("Checking access after activation...")
+
+        onStatus("Checking API access after activation...")
         return try {
-            val activatedResponse = get(subjectPath, candidate, cacheResponse = false)
-            list(activatedResponse, "subjects").size
+            get(validationPath, candidate, unwrapData = false, cacheResponse = false)
+            0
         } catch (e: Exception) {
             val detail = e.message?.takeIf { it.isNotBlank() } ?: "Unknown API error"
-            throw IllegalStateException("Activation request completed, but API access check failed: " + detail, e)
+            throw IllegalStateException("Activation completed, but API access check failed: " + detail, e)
         }
     }
 
