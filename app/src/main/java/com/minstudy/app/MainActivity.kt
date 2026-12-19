@@ -1157,8 +1157,19 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 loadLectureResources(item)
                 screen = "player"
             } catch (e: Exception) {
-                error = if (api.apiKey.isBlank()) "No saved lecture response is available. Generate a new API key in Settings to load this lecture." else (e.message ?: "Unable to open lesson")
-                promptForFreshKeyIfMissing()
+                // Hybrid playback: a missing detail response is fetched by StudyApi.get()
+                // using the saved key and cached automatically. Only request a new key
+                // when online access is available but the key is missing/expired/invalid.
+                val online = hasValidatedInternet(context)
+                val message = e.message.orEmpty()
+                error = when {
+                    !online -> "This lecture is not in the offline cache. Connect to the internet, then try again."
+                    api.apiKey.isBlank() -> "This lecture is missing from the cache. Generate a fresh API key in Settings, then try again."
+                    message.contains("401") || message.contains("unauthorized", ignoreCase = true) ->
+                        "Your API key was rejected. Generate a new API key in Settings, then try again."
+                    else -> message.ifBlank { "Unable to open lesson" }
+                }
+                if (online && api.apiKey.isBlank()) promptForFreshKeyIfMissing()
             } finally {
                 busy = false
             }
