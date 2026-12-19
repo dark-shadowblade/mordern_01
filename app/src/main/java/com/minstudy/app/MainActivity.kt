@@ -583,6 +583,14 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
     var keyStatus by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(apiKey.isBlank()) }
     var downloadRecords by remember { mutableStateOf(DownloadRepository.list(context)) }
+
+    fun promptForFreshKeyIfMissing() {
+        if (api.apiKey.isBlank()) {
+            apiKey = ""
+            keyStatus = "A fresh API key is required to load data that is not in this batch's cache."
+            showSettings = true
+        }
+    }
     var openedPdfUri by remember { mutableStateOf<Uri?>(null) }
     var openedPdfTitle by remember { mutableStateOf("") }
     var pendingDownloadTitle by remember { mutableStateOf("") }
@@ -618,7 +626,10 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
             try {
                 subjects = api.list(api.get("/batch/${api.batchId}/subject"), "subjects")
                 screen = "home"
-            } catch (e: Exception) { error = e.message ?: "Could not load batches" }
+            } catch (e: Exception) {
+                error = e.message ?: "Could not load batches"
+                promptForFreshKeyIfMissing()
+            }
             finally { busy = false }
         }
     }
@@ -708,7 +719,10 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                     screen = "chapters"
                 }
             } catch (e: Exception) {
-                if (selectedSubject?.id == subject.id && api.batchId == requestedBatch) error = e.message ?: "Could not load chapters"
+                if (selectedSubject?.id == subject.id && api.batchId == requestedBatch) {
+                    error = e.message ?: "Could not load chapters"
+                    promptForFreshKeyIfMissing()
+                }
             } finally {
                 if (selectedSubject?.id == subject.id && api.batchId == requestedBatch) busy = false
             }
@@ -771,7 +785,10 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                     loadedContentsType = contentType
                 }
             } catch (e: Exception) {
-                if (requestToken == contentRequestToken) error = e.message ?: "Could not load lessons"
+                if (requestToken == contentRequestToken) {
+                    error = e.message ?: "Could not load lessons"
+                    promptForFreshKeyIfMissing()
+                }
             } finally {
                 if (requestToken == contentRequestToken) busy = false
             }
@@ -943,6 +960,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 screen = "player"
             } catch (e: Exception) {
                 error = if (api.apiKey.isBlank()) "No saved lecture response is available. Generate a new API key in Settings to load this lecture." else (e.message ?: "Unable to open lesson")
+                promptForFreshKeyIfMissing()
             } finally {
                 busy = false
             }
@@ -1029,6 +1047,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 screen = "home"
             } catch (e: Exception) {
                 error = if (api.apiKey.isBlank()) "Your API key has expired or is missing. Generate a new key in Settings to add this batch." else (e.message ?: "Could not open this batch")
+                promptForFreshKeyIfMissing()
             } finally { busy = false }
         }
     }
@@ -1097,8 +1116,9 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
     }
 
     fun searchBatches(page: Int = 1) {
-        if (apiKey.isBlank()) {
+        if (api.apiKey.isBlank()) {
             batchSearchError = "Add and verify your API key in Settings first."
+            promptForFreshKeyIfMissing()
             return
         }
 
@@ -1198,6 +1218,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
             } catch (e: Exception) {
                 if (generation == batchSearchGeneration) {
                     batchSearchError = if (api.apiKey.isBlank()) "Your API key has expired or is missing. Generate a new key in Settings to search batches." else (e.message ?: "Batch search failed")
+                    promptForFreshKeyIfMissing()
                 }
             } finally {
                 if (generation == batchSearchGeneration) batchSearchLoading = false
