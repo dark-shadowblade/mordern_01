@@ -83,6 +83,9 @@ internal fun CacheManagerScreen(
     }
 
     LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(syncActive, syncCompleted) {
+        if (!syncActive && syncCompleted > 0) refresh()
+    }
 
     Column(
         Modifier.fillMaxSize().padding(vertical = 12.dp),
@@ -138,14 +141,12 @@ internal fun CacheManagerScreen(
             Text("${entries.size} found", color = Color(0xFF9AA5BA), fontSize = 12.sp)
         }
         if (syncActive) {
-            val percent = if (syncTotal > 0) (syncCompleted * 100 / syncTotal).coerceIn(0, 100) else 0
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202638)), shape = RoundedCornerShape(12.dp)) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("Populating " + (batches.firstOrNull { it.id == syncBatchId }?.name ?: "batch") + " cache", style = MaterialTheme.typography.titleSmall)
                     Text(syncMessage, color = Color(0xFFB9C7DF), style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                    if (syncTotal > 0) LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("$syncCompleted / $syncTotal responses • $percent%", color = Color(0xFF9AA5BA), style = MaterialTheme.typography.labelSmall)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("$syncCompleted API requests processed", color = Color(0xFF9AA5BA), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
