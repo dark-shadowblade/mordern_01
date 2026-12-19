@@ -183,7 +183,7 @@ private fun findAppUpdate(context: Context): AppRelease? {
     var connection: HttpURLConnection? = null
     return try {
         connection = (URL(
-            "https://api.github.com/repos/dark-shadowblade/Mine-Study-Android-Backup/releases/latest"
+            "https://api.github.com/repos/dark-shadowblade/mordern_01/releases/latest"
         ).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 12000
