@@ -140,6 +140,22 @@ class MainActivity : ComponentActivity() {
             MineStudyApp(latestUpdateVersion = latestUpdateVersion)
             AutoUpdateChecker(onUpdateAvailable = { latestUpdateVersion = it })
         }
+        requestStartupPermissions()
+    }
+
+    private fun requestStartupPermissions() {
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            runCatching {
+                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+            }.onFailure {
+                runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            }
+        } else if (Build.VERSION.SDK_INT < 30 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 7102)
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7103)
+        }
     }
 }
 
@@ -613,6 +629,11 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
     var keyStatus by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(apiKey.isBlank()) }
     var downloadRecords by remember { mutableStateOf(DownloadRepository.list(context)) }
+    var cacheSyncActive by remember { mutableStateOf(false) }
+    var cacheSyncBatchId by remember { mutableStateOf("") }
+    var cacheSyncMessage by remember { mutableStateOf("Preparing cache") }
+    var cacheSyncCompleted by remember { mutableIntStateOf(0) }
+    var cacheSyncTotal by remember { mutableIntStateOf(0) }
 
     fun promptForFreshKeyIfMissing() {
         if (api.apiKey.isBlank()) {
@@ -1072,9 +1093,23 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 BatchApiCache(context).ensureBatchCache(info.id)
                 val foundSubjects = api.list(api.get("/batch/${info.id}/subject"), "subjects")
 
-                // Warm the newly added batch immediately. Optional resource
-                // endpoints may fail independently; successful responses stay cached.
-                runCatching { api.syncBatchData(info.id) }
+                // Populate the per-batch database and expose live progress in Cache Manager.
+                cacheSyncActive = true
+                cacheSyncBatchId = info.id
+                cacheSyncMessage = "Preparing " + info.name + " cache"
+                cacheSyncCompleted = 0
+                cacheSyncTotal = 0
+                try {
+                    api.syncBatchData(info.id) { message, completed, total ->
+                        cacheSyncMessage = message
+                        cacheSyncCompleted = completed
+                        cacheSyncTotal = total
+                    }
+                } catch (syncError: Exception) {
+                    cacheSyncMessage = "Cache partially populated: " + (syncError.message ?: "some requests failed")
+                } finally {
+                    cacheSyncActive = false
+                }
 
                 batch = info.id
                 api.batchId = info.id
@@ -1092,7 +1127,10 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 api.batchId = previousBatchId
                 error = if (api.apiKey.isBlank()) "Your API key has expired or is missing. Generate a new key in Settings to add this batch." else (e.message ?: "Could not open this batch")
                 promptForFreshKeyIfMissing()
-            } finally { busy = false }
+            } finally {
+                cacheSyncActive = false
+                busy = false
+            }
         }
     }
 
@@ -1328,6 +1366,9 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                             }
                         },
                         actions = {
+                            IconButton(onClick = { screen = "settings" }) {
+                                Icon(Icons.Default.Settings, contentDescription = "Settings")
+                            }
                             IconButton(onClick = { screen = "notifications" }) {
                                 Box {
                                     Icon(Icons.Default.Notifications, contentDescription = "Updates")
@@ -1368,7 +1409,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 }
             },
             bottomBar = {
-                if (screen in setOf("home", "all_batches", "my_batches", "downloads", "settings", "cache_manager")) {
+                if (screen in setOf("home", "all_batches", "my_batches", "downloads", "cache_manager")) {
                     NavigationBar(
                         containerColor = Color(0xFF111622),
                         tonalElevation = 0.dp,
@@ -1412,18 +1453,19 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                             icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
                             label = { Text("Cache", maxLines = 1, fontSize = 10.sp) }
                         )
-                        NavigationBarItem(
-                            selected = screen == "settings",
-                            onClick = { screen = "settings" },
-                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                            label = { Text("Settings", maxLines = 1, fontSize = 10.sp) }
-                        )
                     }
                 }
             },
             containerColor = Color(0xFF0B0D14)
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = if (screen == "player") 0.dp else 16.dp)) {
+                if (cacheSyncActive && screen != "player") {
+                    Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Caching " + (savedBatchInfo[cacheSyncBatchId]?.name ?: "batch") + ": " + cacheSyncMessage, color = Color(0xFFB9C7DF), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        LinearProgressIndicator(Modifier.fillMaxWidth(), color = Color(0xFF9B8CFF))
+                        Text(cacheSyncCompleted.toString() + " responses processed", color = Color(0xFF8290A8), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
                 AnimatedContent(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     targetState = screen,
@@ -1978,7 +2020,16 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                     }
                     "cache_manager" -> CacheManagerScreen(
                         batches = savedBatchInfo.values.toList(),
-                        onBack = { screen = "settings" }
+                        onBack = { screen = "home" },
+                        onImportedBatch = { imported ->
+                            saveBatchInfo(imported)
+                            Toast.makeText(context, imported.name + " added to My batches", Toast.LENGTH_SHORT).show()
+                        },
+                        syncActive = cacheSyncActive,
+                        syncBatchId = cacheSyncBatchId,
+                        syncMessage = cacheSyncMessage,
+                        syncCompleted = cacheSyncCompleted,
+                        syncTotal = cacheSyncTotal
                     )
                     "settings" -> UpdateSettingsScreen(
                         apiKey = apiKey,
