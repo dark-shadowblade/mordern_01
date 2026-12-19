@@ -1328,7 +1328,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 }
             },
             bottomBar = {
-                if (screen in setOf("home", "all_batches", "my_batches", "downloads", "settings")) {
+                if (screen in setOf("home", "all_batches", "my_batches", "downloads", "settings", "cache_manager")) {
                     NavigationBar(
                         containerColor = Color(0xFF111622),
                         tonalElevation = 0.dp,
@@ -1365,6 +1365,12 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                             onClick = { downloadRecords = DownloadRepository.list(context); screen = "downloads" },
                             icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
                             label = { Text("Downloads", maxLines = 1, fontSize = 10.sp) }
+                        )
+                        NavigationBarItem(
+                            selected = screen == "cache_manager",
+                            onClick = { screen = "cache_manager" },
+                            icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                            label = { Text("Cache", maxLines = 1, fontSize = 10.sp) }
                         )
                         NavigationBarItem(
                             selected = screen == "settings",
@@ -1930,6 +1936,10 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                             }
                         }
                     }
+                    "cache_manager" -> CacheManagerScreen(
+                        batches = savedBatchInfo.values.toList(),
+                        onBack = { screen = "settings" }
+                    )
                     "settings" -> UpdateSettingsScreen(
                         apiKey = apiKey,
                         keyStatus = keyStatus,
