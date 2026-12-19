@@ -68,17 +68,91 @@ object DownloadRepository {
     private const val RECORDS = "records"
 
     fun list(context: Context): List<DownloadRecord> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(RECORDS, "[]") ?: "[]"
+        // Keep app-created records (including their stable API item keys), but
+        // discard records whose underlying file has been removed.
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(RECORDS, "[]") ?: "[]"
         val array = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
-        return (0 until array.length()).mapNotNull { index ->
+        val saved = (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             DownloadRecord(
                 item.optString("uri"), item.optString("name"), item.optString("category"),
                 item.optString("mime"), item.optLong("bytes"), item.optString("itemKey")
             ).takeIf { it.uri.isNotBlank() }
         }.filter { record ->
-            runCatching { context.contentResolver.openFileDescriptor(Uri.parse(record.uri), "r")?.use { true } ?: false }.getOrDefault(false)
+            runCatching {
+                context.contentResolver.openFileDescriptor(Uri.parse(record.uri), "r")?.use { true } ?: false
+            }.getOrDefault(false)
         }
+
+        // Also discover files placed in Mine Study with the phone's file manager,
+        // restored from backup, or downloaded before this app was installed.
+        val discovered = mutableListOf<DownloadRecord>()
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = if (Build.VERSION.SDK_INT >= 29) {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.RELATIVE_PATH
+            )
+        } else {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATA
+            )
+        }
+        runCatching {
+            context.contentResolver.query(collection, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                val pathCol = cursor.getColumnIndexOrThrow(
+                    if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH
+                    else MediaStore.MediaColumns.DATA
+                )
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameCol) ?: continue
+                    val mime = cursor.getString(mimeCol).orEmpty()
+                    if (!mime.startsWith("video/") && mime != "application/pdf" &&
+                        !name.endsWith(".mp4", true) && !name.endsWith(".pdf", true)) continue
+                    val folder = cursor.getString(pathCol).orEmpty().replace('\\\\', '/')
+                    val inMineStudy = if (Build.VERSION.SDK_INT >= 29) {
+                        folder.trimStart('/').startsWith("Mine Study/", true) ||
+                            folder.trimEnd('/').equals("Mine Study", true)
+                    } else {
+                        folder.replace('\\\\', '/').contains("/Mine Study/", true)
+                    }
+                    if (!inMineStudy) continue
+                    val category = when {
+                        folder.contains("DPP Videos", true) -> "DPP Videos"
+                        folder.contains("/DPP/", true) || folder.endsWith("/DPP", true) -> "DPP"
+                        folder.contains("/Notes/", true) || folder.endsWith("/Notes", true) -> "Notes"
+                        folder.contains("Lectures", true) -> "Lectures"
+                        mime.startsWith("video/") || name.endsWith(".mp4", true) -> "Lectures"
+                        else -> "Notes"
+                    }
+                    val uri = Uri.withAppendedPath(collection, cursor.getLong(idCol).toString()).toString()
+                    discovered += DownloadRecord(
+                        uri, name, category, mime.ifBlank {
+                            if (name.endsWith(".mp4", true)) "video/mp4" else "application/pdf"
+                        }, cursor.getLong(sizeCol).coerceAtLeast(0L)
+                    )
+                }
+            }
+        }
+        val byUri = linkedMapOf<String, DownloadRecord>()
+        saved.forEach { byUri[it.uri] = it }
+        discovered.forEach { found ->
+            val existing = byUri[found.uri]
+            byUri[found.uri] = if (existing != null && existing.itemKey.isNotBlank()) existing else found
+        }
+        return byUri.values.toList()
     }
 
     private fun save(context: Context, record: DownloadRecord) {
