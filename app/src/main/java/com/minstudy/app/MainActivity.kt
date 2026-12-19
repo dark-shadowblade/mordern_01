@@ -215,6 +215,7 @@ private class StudyApi(private val context: Context) {
     // return json.data ?? json so callers receive the actual API payload.
     suspend fun get(path: String, keyOverride: String? = null, unwrapData: Boolean = true): Any? = withContext(Dispatchers.IO) {
         val cacheBatchId = Regex("/batch/([^/?]+)").find(path)?.groupValues?.getOrNull(1)
+            ?.takeUnless { it.equals("search", ignoreCase = true) }
         val requestKey = keyOverride ?: apiKey
         val cache = cacheBatchId?.let { BatchApiCache(context) }
         fun decodeCached(cached: String): Any? {
@@ -235,7 +236,7 @@ private class StudyApi(private val context: Context) {
 
         // Online but without a currently valid key: cached content remains usable.
         // A key is only needed when the requested response is not already cached.
-        if (requestKey.isBlank()) {
+        if (requestKey.isBlank() && !path.startsWith("/auth/generate") && !path.startsWith("/auth/activate")) {
             readCached()?.let { return@withContext it }
             throw IllegalStateException("API key required to load uncached content. Add or renew your key in Settings.")
         }
@@ -636,7 +637,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
     var error by remember { mutableStateOf("") }
     var keyLink by remember { mutableStateOf("") }
     var keyStatus by remember { mutableStateOf("") }
-    var showSettings by remember { mutableStateOf(apiKey.isBlank()) }
+    var showSettings by remember { mutableStateOf(false) }
     var downloadRecords by remember { mutableStateOf(DownloadRepository.list(context)) }
     var cacheSyncActive by remember { mutableStateOf(false) }
     var cacheSyncBatchId by remember { mutableStateOf("") }
@@ -695,25 +696,39 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
     }
     LaunchedEffect(Unit) {
         screen = "home"
-        val startupKey = api.apiKey
-        if (startupKey.isNotBlank()) {
+        // Discover real batch databases first. A cache file is itself enough to
+        // restore its batch to My Batches; search/auth databases are ignored.
+        val discovered = BatchApiCache(context).discoverCachedBatches()
+        if (discovered.isNotEmpty()) {
+            val merged = savedBatchInfo + discovered.associateBy { it.id }
+            savedBatchInfo = merged
+            savedBatchIds = savedBatchIds + discovered.map { it.id }
+            context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
+                .putStringSet("saved_batch_ids", savedBatchIds)
+                .putStringSet("saved_batch_info", merged.values.map { info ->
+                    JSONObject().put("id", info.id).put("name", info.name).put("language", info.language)
+                        .put("className", info.className).put("thumbnail", info.thumbnail).toString()
+                }.toSet()).apply()
+            if (batch.isBlank() || batch !in merged) batch = discovered.first().id
+        }
+        if (batch.isNotBlank()) {
+            api.batchId = batch
             busy = true
             try {
-                // Verify the saved key, then refresh every saved batch independently.
+                // Load the selected batch from cache immediately, even with an
+                // expired key. Refresh in background only when a valid key exists.
+                subjects = api.list(api.get("/batch/$batch/subject"), "subjects")
+                error = ""
+            } catch (e: Exception) {
+                if (api.apiKey.isNotBlank()) error = e.message.orEmpty()
+            } finally { busy = false }
+            if (api.apiKey.isNotBlank()) {
                 val ids = (savedBatchIds + batch).filter { it.isNotBlank() }.distinct()
                 for (id in ids) runCatching { api.syncBatchData(id) }
-                if (batch.isNotBlank()) {
+                runCatching {
                     api.batchId = batch
-                    subjects = api.list(api.get("/batch/" + api.batchId + "/subject"), "subjects")
+                    subjects = api.list(api.get("/batch/$batch/subject"), "subjects")
                 }
-                error = ""
-            } catch (_: Exception) { error = "" }
-            finally { busy = false }
-        } else if (batch.isNotBlank()) {
-            // Expired/missing key: transparently use the selected batch cache.
-            runCatching {
-                api.batchId = batch
-                subjects = api.list(api.get("/batch/" + api.batchId + "/subject"), "subjects")
             }
         }
     }
