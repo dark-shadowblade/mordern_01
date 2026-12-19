@@ -193,7 +193,7 @@ internal fun CacheManagerScreen(
 
 private fun scanCacheEntries(root: File): List<CacheEntry> {
     if (!root.isDirectory) return emptyList()
-    return root.listFiles()?.filter { it.isDirectory }?.mapNotNull { folder ->
+    val scanned = root.listFiles()?.filter { it.isDirectory }?.mapNotNull { folder ->
         val dbFile = File(folder, "cache.db")
         if (!dbFile.isFile) return@mapNotNull null
         runCatching {
@@ -216,7 +216,13 @@ private fun scanCacheEntries(root: File): List<CacheEntry> {
                 CacheEntry(folder.name, dbFile, count, dbFile.length(), id, updated)
             }
         }.getOrNull()
-    }?.sortedBy { it.folder.lowercase() } ?: emptyList()
+    } ?: emptyList()
+    // One logical batch must appear once even if an older folder-name cache was
+    // left behind after a rename or an interrupted import.
+    return scanned.filter { it.batchId.isNotBlank() }
+        .groupBy { it.batchId }
+        .values.map { copies -> copies.maxByOrNull { it.updated }!! }
+        .sortedBy { it.folder.lowercase() }
 }
 
 private fun importBatchCache(context: Context, uri: Uri, root: File, fallbackBatch: BatchInfo?): Pair<String, BatchInfo?> {
@@ -235,7 +241,11 @@ private fun importBatchCache(context: Context, uri: Uri, root: File, fallbackBat
             db.rawQuery("SELECT metadata_key, metadata_value FROM cache_metadata", null).use { cursor ->
                 while (cursor.moveToNext()) metadata[cursor.getString(0)] = cursor.getString(1)
             }
-            val id = metadata["batch_id"]?.takeIf { it.isNotBlank() && it.length in 8..64 && it.matches(Regex("[A-Za-z0-9_-]+")) && !it.equals("search", true) } ?: fallbackBatch?.id
+            val storedId = metadata["batch_id"]?.takeIf { it.isNotBlank() }
+            if (storedId != null && (storedId.length !in 8..64 || !storedId.matches(Regex("[A-Za-z0-9_-]+")) || storedId.equals("search", true))) {
+                throw IllegalArgumentException("This file is not a batch cache. Search and temporary caches cannot be imported as batches.")
+            }
+            val id = storedId ?: fallbackBatch?.id
                 ?: throw IllegalArgumentException("This cache has no batch ID. Choose an existing batch first, then import again.")
             val name = metadata["batch_name"]?.takeIf { it.isNotBlank() } ?: fallbackBatch?.name ?: id
             importedBatch = BatchInfo(id, name)
