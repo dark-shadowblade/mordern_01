@@ -221,7 +221,7 @@ private fun scanCacheEntries(root: File): List<CacheEntry> {
     // left behind after a rename or an interrupted import.
     return scanned.filter { it.batchId.isNotBlank() }
         .groupBy { it.batchId }
-        .values.map { copies -> copies.maxByOrNull { it.updated }!! }
+        .values.map { copies -> copies.maxByOrNull { it.updatedAt }!! }
         .sortedBy { it.folder.lowercase() }
 }
 
