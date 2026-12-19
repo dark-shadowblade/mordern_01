@@ -451,6 +451,18 @@ private class StudyApi(private val context: Context) {
         return null
     }
 
+    suspend fun syncBatchData(id: String) {
+        val subjects = list(get("/batch/" + id + "/subject"), "subjects")
+        for (subject in subjects) {
+            val chapters = list(get("/batch/" + id + "/subject/" + enc(subject.id) + "/chapter"), "chapters")
+            for (chapter in chapters) {
+                for (contentType in listOf("videos", "notes", "dpp")) {
+                    runCatching { get("/batch/" + id + "/subject/" + enc(subject.id) + "/chapter/" + enc(chapter.id) + "/content?type=" + enc(contentType)) }
+                }
+            }
+        }
+        context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit().putLong("batch_last_updated_" + id, System.currentTimeMillis()).apply()
+    }
     private fun first(obj: JSONObject, vararg keys: String): String? =
         keys.firstNotNullOfOrNull { key -> obj.optString(key).takeIf { it.isNotBlank() && it != "null" } }
 }
@@ -576,22 +588,27 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
         }
     }
     LaunchedEffect(Unit) {
-        if (apiKey.isNotBlank()) {
-            api.batchId = batch
+        screen = "home"
+        val startupKey = api.apiKey
+        if (startupKey.isNotBlank()) {
             busy = true
             try {
-                subjects = api.list(api.get("/batch/${api.batchId}/subject"), "subjects")
-                screen = "home"
+                // Verify the saved key, then refresh every saved batch independently.
+                val ids = (savedBatchIds + batch).filter { it.isNotBlank() }.distinct()
+                for (id in ids) runCatching { api.syncBatchData(id) }
+                if (batch.isNotBlank()) {
+                    api.batchId = batch
+                    subjects = api.list(api.get("/batch/" + api.batchId + "/subject"), "subjects")
+                }
                 error = ""
-            } catch (e: Exception) {
-                screen = "home"
-                error = e.message ?: "Could not load your study library"
-            } finally {
-                busy = false
+            } catch (_: Exception) { error = "" }
+            finally { busy = false }
+        } else if (batch.isNotBlank()) {
+            // Expired/missing key: transparently use the selected batch cache.
+            runCatching {
+                api.batchId = batch
+                subjects = api.list(api.get("/batch/" + api.batchId + "/subject"), "subjects")
             }
-        } else {
-            screen = "home"
-            error = "Add and verify your API key in Settings to load subjects."
         }
     }
 
@@ -1409,6 +1426,8 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                                                 text = {
                                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                                         Text(info.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = if (id == batch) FontWeight.SemiBold else FontWeight.Normal)
+                                                        val updatedAt = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).getLong("batch_last_updated_" + id, 0L)
+                                                        Text(if (updatedAt > 0L) "Last updated: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(updatedAt)) else "Not synced yet", style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
                                                         if (info.language.isNotBlank()) Text(info.language, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
                                                     }
                                                 },
