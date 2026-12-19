@@ -1209,6 +1209,40 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
             .apply()
     }
 
+    fun resyncBatch(id: String) {
+        if (api.apiKey.isBlank()) {
+            Toast.makeText(context, "Add a valid API key in Settings before resyncing.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!hasValidatedInternet(context)) {
+            Toast.makeText(context, "Internet connection is required to resync. Your saved cache is unchanged.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (cacheSyncActive) return
+        scope.launch {
+            cacheSyncActive = true
+            cacheSyncBatchId = id
+            cacheSyncMessage = "Starting resync..."
+            cacheSyncCompleted = 0
+            cacheSyncTotal = 0
+            try {
+                // Refresh only this batch's lists. Existing immutable detail responses
+                // are reused; newly discovered lectures/resources get their own detail fetch.
+                api.syncBatchData(id) { message, completed, total ->
+                    cacheSyncMessage = message
+                    cacheSyncCompleted = completed
+                    cacheSyncTotal = total
+                }
+                Toast.makeText(context, "Resync finished for " + (savedBatchInfo[id]?.name ?: "batch"), Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                cacheSyncMessage = "Resync incomplete: " + (e.message ?: "Some requests failed")
+                Toast.makeText(context, cacheSyncMessage, Toast.LENGTH_LONG).show()
+            } finally {
+                cacheSyncActive = false
+            }
+        }
+    }
+
     fun removeSavedBatch(id: String) {
         val updatedIds = savedBatchIds - id
         val updatedInfo = savedBatchInfo - id
@@ -1924,22 +1958,47 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                                                 }
                                             }
                                         }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (cacheSyncActive && cacheSyncBatchId == id) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(cacheSyncMessage, color = Color(0xFFB9C7DF), style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                LinearProgressIndicator(
+                                                    progress = { if (cacheSyncTotal > 0) (cacheSyncCompleted.toFloat() / cacheSyncTotal).coerceIn(0f, 1f) else 0f },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    color = Color(0xFF9B8CFF)
+                                                )
+                                            }
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             if (batch == id) {
-                                                FilledTonalButton(onClick = {}, enabled = false, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
-                                                    Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(17.dp))
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text("Selected")
+                                                FilledTonalButton(onClick = {}, enabled = false, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                                    Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Selected", maxLines = 1)
                                                 }
                                             } else {
-                                                OutlinedButton(onClick = { openBatch(info) }, enabled = !busy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
-                                                    Text("Select")
+                                                OutlinedButton(onClick = { openBatch(info) }, enabled = !busy && !cacheSyncActive, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                                    Text("Select", maxLines = 1)
                                                 }
                                             }
-                                            OutlinedButton(onClick = { batchPendingRemoval = id }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A8A))) {
-                                                Icon(Icons.Default.DeleteOutline, null, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Remove")
+                                            OutlinedButton(
+                                                onClick = { resyncBatch(id) },
+                                                enabled = api.apiKey.isNotBlank() && hasValidatedInternet(context) && !cacheSyncActive,
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp)
+                                            ) {
+                                                if (cacheSyncActive && cacheSyncBatchId == id) {
+                                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                                                }
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Resync", maxLines = 1)
+                                            }
+                                            OutlinedButton(onClick = { batchPendingRemoval = id }, enabled = !cacheSyncActive, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 6.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A8A))) {
+                                                Icon(Icons.Default.DeleteOutline, null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Remove", maxLines = 1)
                                             }
                                         }
                                     }
