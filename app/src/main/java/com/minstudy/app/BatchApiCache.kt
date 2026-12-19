@@ -20,6 +20,7 @@ import java.io.File
  */
 internal class BatchApiCache(private val context: Context) {
     private val root = File(Environment.getExternalStorageDirectory(), "Mine Study/Cache")
+    companion object { private val writeLock = Any() }
 
     private fun safe(value: String): String =
         value.replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -141,43 +142,36 @@ internal class BatchApiCache(private val context: Context) {
 
     fun write(batchId: String, path: String, responseJson: String) {
         runCatching {
-            openDatabase(batchId)?.use { db ->
-                val identity = ContentValues().apply {
-                    put("metadata_key", "batch_id")
-                    put("metadata_value", batchId)
+            synchronized(writeLock) {
+                openDatabase(batchId)?.use { db ->
+                    val batchName = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
+                        .getStringSet("saved_batch_info", emptySet())
+                        ?.firstNotNullOfOrNull { raw ->
+                            runCatching { JSONObject(raw).takeIf { it.optString("id") == batchId }?.optString("name") }.getOrNull()
+                        }?.takeIf { it.isNotBlank() } ?: batchId
+                    db.beginTransaction()
+                    try {
+                        fun putMetadata(key: String, value: String) {
+                            val values = ContentValues().apply {
+                                put("metadata_key", key)
+                                put("metadata_value", value)
+                            }
+                            db.insertWithOnConflict("cache_metadata", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                        }
+                        putMetadata("batch_id", batchId)
+                        putMetadata("batch_name", batchName)
+                        val values = ContentValues().apply {
+                            put("request_path", path)
+                            put("response_json", responseJson)
+                            put("updated_at", System.currentTimeMillis())
+                        }
+                        db.insertWithOnConflict("api_responses", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                        putMetadata("last_response_saved_at", System.currentTimeMillis().toString())
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
                 }
-                db.insertWithOnConflict("cache_metadata", null, identity, SQLiteDatabase.CONFLICT_REPLACE)
-                val batchName = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
-                    .getStringSet("saved_batch_info", emptySet())
-                    ?.firstNotNullOfOrNull { raw ->
-                        runCatching { JSONObject(raw).takeIf { it.optString("id") == batchId }?.optString("name") }.getOrNull()
-                    }?.takeIf { it.isNotBlank() } ?: batchId
-                val nameValues = ContentValues().apply {
-                    put("metadata_key", "batch_name")
-                    put("metadata_value", batchName)
-                }
-                db.insertWithOnConflict("cache_metadata", null, nameValues, SQLiteDatabase.CONFLICT_REPLACE)
-                val values = ContentValues().apply {
-                    put("request_path", path)
-                    put("response_json", responseJson)
-                    put("updated_at", System.currentTimeMillis())
-                }
-                db.insertWithOnConflict(
-                    "api_responses",
-                    null,
-                    values,
-                    SQLiteDatabase.CONFLICT_REPLACE
-                )
-                val metadata = ContentValues().apply {
-                    put("metadata_key", "last_response_saved_at")
-                    put("metadata_value", System.currentTimeMillis().toString())
-                }
-                db.insertWithOnConflict(
-                    "cache_metadata",
-                    null,
-                    metadata,
-                    SQLiteDatabase.CONFLICT_REPLACE
-                )
             }
         }
     }
@@ -210,7 +204,16 @@ internal class BatchApiCache(private val context: Context) {
                             if (c.getString(0) == "batch_name") name = c.getString(1)
                         }
                     }
-                    if (id.length !in 8..64 || !id.matches(Regex("[A-Za-z0-9_-]+")) || id.equals("search", true)) null
+                    val savedIds = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
+                        .getStringSet("saved_batch_ids", emptySet()) ?: emptySet()
+                    val onlyVerificationProbe = id == BATCH_ONE && id !in savedIds &&
+                        db.rawQuery("SELECT request_path FROM api_responses", null).use { cursor ->
+                            cursor.moveToFirst() && cursor.getString(0) == "/batch/$BATCH_ONE/subject" && !cursor.moveToNext()
+                        }
+                    if (onlyVerificationProbe) {
+                        file.delete()
+                        null
+                    } else if (id.length !in 8..64 || !id.matches(Regex("[A-Za-z0-9_-]+")) || id.equals("search", true)) null
                     else BatchInfo(id, name.takeIf { it.isNotBlank() } ?: folder.name)
                 }
             }.getOrNull()
