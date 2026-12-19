@@ -111,6 +111,18 @@ internal class BatchApiCache(private val context: Context) {
                 put("metadata_value", batchId)
             }
             db.insertWithOnConflict("cache_metadata", null, identity, SQLiteDatabase.CONFLICT_REPLACE)
+            val batchName = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
+                .getStringSet("saved_batch_info", emptySet())
+                ?.firstNotNullOfOrNull { raw ->
+                    runCatching {
+                        JSONObject(raw).takeIf { it.optString("id") == batchId }?.optString("name")
+                    }.getOrNull()
+                }?.takeIf { it.isNotBlank() } ?: batchId
+            val nameValues = ContentValues().apply {
+                put("metadata_key", "batch_name")
+                put("metadata_value", batchName)
+            }
+            db.insertWithOnConflict("cache_metadata", null, nameValues, SQLiteDatabase.CONFLICT_REPLACE)
         }
     }
 
