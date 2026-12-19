@@ -597,14 +597,24 @@ private class StudyApi(private val context: Context) {
             }.awaitAll().flatten()
         }
 
+        // Fetch the detail endpoint for EVERY discovered lecture and DPP video.
+        // The list endpoint only contains metadata; the playable URL is returned by
+        // /content/{id}. Keep existing detail responses immutable and fetch only
+        // missing ones, then verify that the response actually contains a URL.
         coroutineScope {
             detailPaths.map { (_, item, path) ->
-                async { fetch(path, "Caching ${item.title} details", preferCache = true) }
+                async {
+                    val detail = fetch(path, "Opening ${item.title} • saving lecture URL", preferCache = true)
+                    if (detail != null && findStreamUrl(detail).isNullOrBlank()) {
+                        failed.incrementAndGet()
+                        onProgress("Lecture URL missing: ${item.title}", completed.get(), total.get())
+                    }
+                }
             }.awaitAll()
         }
 
         onProgress(
-            if (failed.get() == 0) "Cache complete" else "Cache complete with ${failed.get()} unavailable requests",
+            if (failed.get() == 0) "Cache complete" else "Cache incomplete: ${failed.get()} requests or lecture URLs unavailable",
             completed.get(),
             total.get().coerceAtLeast(completed.get())
         )
