@@ -192,6 +192,31 @@ internal class BatchApiCache(private val context: Context) {
         }.getOrDefault(0)
     }
 
+    /** Discover valid batch identities embedded in cache files; ignore search caches. */
+    fun discoverCachedBatches(): List<BatchInfo> {
+        if (!root.isDirectory) return emptyList()
+        return root.listFiles()?.filter { it.isDirectory }?.mapNotNull { folder ->
+            val file = File(folder, "cache.db")
+            if (!file.isFile) return@mapNotNull null
+            runCatching {
+                SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                    val hasMeta = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='cache_metadata'", null).use { it.moveToFirst() }
+                    if (!hasMeta) return@use null
+                    var id = ""
+                    var name = ""
+                    db.rawQuery("SELECT metadata_key, metadata_value FROM cache_metadata WHERE metadata_key IN ('batch_id','batch_name')", null).use { c ->
+                        while (c.moveToNext()) {
+                            if (c.getString(0) == "batch_id") id = c.getString(1)
+                            if (c.getString(0) == "batch_name") name = c.getString(1)
+                        }
+                    }
+                    if (id.length !in 8..64 || !id.matches(Regex("[A-Za-z0-9_-]+")) || id.equals("search", true)) null
+                    else BatchInfo(id, name.takeIf { it.isNotBlank() } ?: folder.name)
+                }
+            }.getOrNull()
+        }?.distinctBy { it.id } ?: emptyList()
+    }
+
     /** True when a compatible cache.db has been manually copied for this batch. */
     fun hasCache(batchId: String): Boolean =
         runCatching { databaseFile(batchId, create = false)?.isFile == true && responseCount(batchId) > 0 }
