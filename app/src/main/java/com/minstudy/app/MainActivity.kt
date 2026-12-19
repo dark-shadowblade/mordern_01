@@ -898,7 +898,10 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                     }
                 }
             } catch (_: Exception) {
-                if (requestToken == resourceRequestToken) lectureResources = emptyList()
+                if (requestToken == resourceRequestToken) {
+                    lectureResources = emptyList()
+                    promptForFreshKeyIfMissing()
+                }
             } finally {
                 if (requestToken == resourceRequestToken) resourcesLoading = false
             }
