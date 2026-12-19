@@ -769,7 +769,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                             val ids = (savedBatchIds + batch).filter { it.isNotBlank() }.distinct()
                             ids.forEach { id ->
                                 runCatching {
-                                    api.syncBatchData(id, knownSubjects = if (id == batch) subjects else null) { message, done, total ->
+                                    api.syncBatchData(id) { message, done, total ->
                                         if (id == batch) {
                                             cacheSyncBatchId = id
                                             cacheSyncActive = true
