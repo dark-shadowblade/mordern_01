@@ -115,6 +115,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -213,9 +217,12 @@ private class StudyApi(private val context: Context) {
 
     // Mirrors Mine-Study/index.html request(): validate the envelope, then
     // return json.data ?? json so callers receive the actual API payload.
-    suspend fun get(path: String, keyOverride: String? = null, unwrapData: Boolean = true): Any? = withContext(Dispatchers.IO) {
-        val cacheBatchId = Regex("/batch/([^/?]+)").find(path)?.groupValues?.getOrNull(1)
-            ?.takeUnless { it.equals("search", ignoreCase = true) }
+    suspend fun get(path: String, keyOverride: String? = null, unwrapData: Boolean = true, cacheResponse: Boolean = true): Any? = withContext(Dispatchers.IO) {
+        // Search and key-validation requests are transient, never batch cache data.
+        val cacheBatchId = if (cacheResponse && !path.startsWith("/batch/search", ignoreCase = true)) {
+            Regex("/batch/([^/?]+)").find(path)?.groupValues?.getOrNull(1)
+                ?.takeUnless { it.equals("search", ignoreCase = true) }
+        } else null
         val requestKey = keyOverride ?: apiKey
         val cache = cacheBatchId?.let { BatchApiCache(context) }
         fun decodeCached(cached: String): Any? {
@@ -299,7 +306,7 @@ private class StudyApi(private val context: Context) {
             append("/batch/search/v2?cohortId=635b83410a47c70011ca5ffb&exam=UPSC&page=$page")
             if (keyword.isNotBlank()) append("&keyword=${enc(keyword)}")
         }
-        val response = get(query, unwrapData = false)
+        val response = get(query, unwrapData = false, cacheResponse = false)
         val batchIdKeys = setOf("_id", "id", "batchId", "batch_id", "batchID", "batch_id")
         var emptyBatchArray: JSONArray? = null
         fun hasBatchIdentity(item: JSONObject): Boolean {
@@ -416,7 +423,7 @@ private class StudyApi(private val context: Context) {
         if (candidate.trim() == apiKey) return
         // Activation is a first-party server operation. Do not send an existing
         // x-api-key header; the candidate is supplied only as the encoded query parameter.
-        val response = get("/auth/activate?key=${enc(candidate)}", "", unwrapData = false) as? JSONObject
+        val response = get("/auth/activate?key=${enc(candidate)}", "", unwrapData = false, cacheResponse = false) as? JSONObject
             ?: throw IllegalStateException("The activation server returned an invalid response")
         if (!response.optBoolean("success", false)) {
             throw IllegalStateException(response.optString("message", "Failed to activate API key"))
@@ -432,7 +439,7 @@ private class StudyApi(private val context: Context) {
         // Check first: a key may already be activated even after app data is cleared.
         onStatus("Checking whether API key is already activated...")
         try {
-            val existingResponse = get(subjectPath, candidate)
+            val existingResponse = get(subjectPath, candidate, cacheResponse = false)
             return list(existingResponse, "subjects").size
         } catch (_: Exception) {
             // Not active for this batch yet; activate it before retrying.
@@ -450,7 +457,7 @@ private class StudyApi(private val context: Context) {
         }
         onStatus("Loading batch with activated key...")
         return try {
-            val activatedResponse = get(subjectPath, candidate)
+            val activatedResponse = get(subjectPath, candidate, cacheResponse = false)
             list(activatedResponse, "subjects").size
         } catch (e: Exception) {
             throw IllegalStateException(
@@ -513,45 +520,88 @@ private class StudyApi(private val context: Context) {
         return null
     }
 
-    suspend fun syncBatchData(id: String, onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }) {
-        var completed = 0
-        var total = 1
-        var failed = 0
-        suspend fun fetch(path: String, label: String, required: Boolean = false): Any? {
-            total++
-            onProgress(label, completed, total)
-            return try {
-                val result = get(path)
-                completed++
-                onProgress(label, completed, total)
-                result
-            } catch (e: Exception) {
-                failed++
-                completed++
-                onProgress("$label (unavailable)", completed, total)
-                if (required) throw e
-                null
-            }
-        }
-        val subjects = list(fetch("/batch/$id/subject", "Loading subjects", true), "subjects")
-        for (subject in subjects) {
-            val subjectPath = "/batch/$id/subject/" + enc(subject.id)
-            val chaptersPayload = fetch(subjectPath + "/chapter", "Loading " + subject.title + " chapters")
-            val chapters = runCatching { list(chaptersPayload, "chapters") }.getOrDefault(emptyList())
-            for (chapter in chapters) {
-                val chapterPath = subjectPath + "/chapter/" + enc(chapter.id)
-                for (contentType in listOf("videos", "notes", "DppNotes", "DppVideos")) {
-                    val label = "Caching " + subject.title + " • " + chapter.title + " • " + contentType
-                    val payload = fetch(chapterPath + "/content?type=" + enc(contentType), label)
-                    val items = runCatching { list(payload, "contents") }.getOrDefault(emptyList())
-                    if (contentType == "videos" || contentType == "DppVideos") {
-                        for (item in items) fetch(chapterPath + "/content/" + enc(item.id), "Caching " + item.title + " details")
-                    }
+    suspend fun syncBatchData(
+        id: String,
+        knownSubjects: List<StudyItem>? = null,
+        onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }
+    ) {
+        val completed = AtomicInteger(0)
+        val total = AtomicInteger(1)
+        val failed = AtomicInteger(0)
+        val networkSlots = Semaphore(4)
+
+        suspend fun fetch(path: String, label: String, required: Boolean = false): Any? =
+            networkSlots.withPermit {
+                val expected = total.incrementAndGet()
+                onProgress(label, completed.get(), expected)
+                try {
+                    val result = get(path)
+                    val done = completed.incrementAndGet()
+                    onProgress(label, done, total.get())
+                    result
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed.incrementAndGet()
+                    val done = completed.incrementAndGet()
+                    onProgress("$label (unavailable)", done, total.get())
+                    if (required) throw e
+                    null
                 }
             }
+
+        val subjects = knownSubjects ?: list(fetch("/batch/$id/subject", "Loading subjects", true), "subjects")
+        val subjectChapters = coroutineScope {
+            subjects.map { subject ->
+                async {
+                    val path = "/batch/$id/subject/" + enc(subject.id) + "/chapter"
+                    val payload = fetch(path, "Loading ${subject.title} chapters")
+                    subject to runCatching { list(payload, "chapters") }.getOrDefault(emptyList())
+                }
+            }.awaitAll()
         }
-        onProgress(if (failed == 0) "Cache complete" else "Cache complete with " + failed + " unavailable requests", completed, total.coerceAtLeast(completed))
-        if (failed == 0) context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
+
+        data class ChapterWork(val subject: StudyItem, val chapter: StudyItem, val basePath: String)
+        val chapterWork = subjectChapters.flatMap { (subject, chapterList) ->
+            chapterList.map { chapter ->
+                val subjectPath = "/batch/$id/subject/" + enc(subject.id)
+                ChapterWork(subject, chapter, subjectPath + "/chapter/" + enc(chapter.id))
+            }
+        }
+
+        val detailPaths = coroutineScope {
+            chapterWork.map { work ->
+                async {
+                    val contentTypes = listOf("videos", "notes", "DppNotes", "DppVideos")
+                    val responses = coroutineScope {
+                        contentTypes.map { contentType ->
+                            async {
+                                val label = "Caching ${work.subject.title} • ${work.chapter.title} • $contentType"
+                                val payload = fetch(work.basePath + "/content?type=" + enc(contentType), label)
+                                contentType to runCatching { list(payload, "contents") }.getOrDefault(emptyList())
+                            }
+                        }.awaitAll()
+                    }
+                    responses.filter { it.first == "videos" || it.first == "DppVideos" }
+                        .flatMap { (_, items) -> items.map { item ->
+                            Triple(work, item, work.basePath + "/content/" + enc(item.id))
+                        } }
+                }
+            }.awaitAll().flatten()
+        }
+
+        coroutineScope {
+            detailPaths.map { (_, item, path) ->
+                async { fetch(path, "Caching ${item.title} details") }
+            }.awaitAll()
+        }
+
+        onProgress(
+            if (failed.get() == 0) "Cache complete" else "Cache complete with ${failed.get()} unavailable requests",
+            completed.get(),
+            total.get().coerceAtLeast(completed.get())
+        )
+        if (failed.get() == 0) context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
             .putLong("batch_last_updated_" + id, System.currentTimeMillis()).apply()
     }
     private fun first(obj: JSONObject, vararg keys: String): String? =
@@ -1124,7 +1174,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 cacheSyncTotal = 0
                 try {
                     if (api.apiKey.isNotBlank()) {
-                        api.syncBatchData(info.id) { message, completed, total ->
+                        api.syncBatchData(info.id, knownSubjects = foundSubjects) { message, completed, total ->
                             cacheSyncMessage = message
                             cacheSyncCompleted = completed
                             cacheSyncTotal = total
@@ -1505,7 +1555,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                     Column(Modifier.fillMaxSize()) {
                     when (activeScreen) {
                     "home" -> {
-                        if (apiKey.isBlank()) {
+                        if (batch.isBlank() && apiKey.isBlank()) {
                             Card(
                                 Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(containerColor = Color(0xFF171D2A)),
@@ -1727,11 +1777,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                                         }
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                             OutlinedButton(
-                                                onClick = {
-                                                    val isFirstBatch = batch.isBlank()
-                                                    saveBatchInfo(info)
-                                                    if (isFirstBatch) openBatch(info)
-                                                },
+                                                onClick = { openBatch(info) },
                                                 enabled = info.id !in savedBatchIds,
                                                 modifier = Modifier.weight(1f).height(46.dp),
                                                 shape = RoundedCornerShape(12.dp),
