@@ -1211,11 +1211,13 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
 
     fun resyncBatch(id: String) {
         if (api.apiKey.isBlank()) {
-            Toast.makeText(context, "Add a valid API key in Settings before resyncing.", Toast.LENGTH_LONG).show()
+            apiKey = ""
+            keyStatus = "Generate a new API key, then paste it here to resync this batch."
+            showSettings = true
             return
         }
         if (!hasValidatedInternet(context)) {
-            Toast.makeText(context, "Internet connection is required to resync. Your saved cache is unchanged.", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "Check your internet connection, then try resyncing again.", Toast.LENGTH_LONG).show()
             return
         }
         if (cacheSyncActive) return
@@ -1982,7 +1984,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                                             }
                                             OutlinedButton(
                                                 onClick = { resyncBatch(id) },
-                                                enabled = api.apiKey.isNotBlank() && hasValidatedInternet(context) && !cacheSyncActive,
+                                                enabled = !cacheSyncActive,
                                                 modifier = Modifier.weight(1f),
                                                 shape = RoundedCornerShape(12.dp),
                                                 contentPadding = PaddingValues(horizontal = 6.dp)
