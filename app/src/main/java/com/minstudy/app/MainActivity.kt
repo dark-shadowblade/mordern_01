@@ -721,6 +721,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 error = ""
             } catch (e: Exception) {
                 if (api.apiKey.isNotBlank()) error = e.message.orEmpty()
+                else if (batch.isNotBlank()) promptForFreshKeyIfMissing()
             } finally { busy = false }
             if (api.apiKey.isNotBlank()) {
                 val ids = (savedBatchIds + batch).filter { it.isNotBlank() }.distinct()
@@ -1122,10 +1123,14 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 cacheSyncCompleted = 0
                 cacheSyncTotal = 0
                 try {
-                    api.syncBatchData(info.id) { message, completed, total ->
-                        cacheSyncMessage = message
-                        cacheSyncCompleted = completed
-                        cacheSyncTotal = total
+                    if (api.apiKey.isNotBlank()) {
+                        api.syncBatchData(info.id) { message, completed, total ->
+                            cacheSyncMessage = message
+                            cacheSyncCompleted = completed
+                            cacheSyncTotal = total
+                        }
+                    } else {
+                        cacheSyncMessage = "Using saved cache; a key is only needed for missing responses."
                     }
                 } catch (syncError: Exception) {
                     cacheSyncMessage = "Cache partially populated: " + (syncError.message ?: "some requests failed")
