@@ -775,7 +775,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
             } finally { busy = false }
             if (api.apiKey.isNotBlank()) {
                 val ids = (savedBatchIds + batch).filter { it.isNotBlank() }.distinct()
-                for (id in ids) runCatching { api.syncBatchData(id) }
+                for (id in ids) runCatching { api.syncBatchData(id, knownSubjects = if (id == batch) subjects else null) }
                 // Keep the first cache-backed Home render; sync has already refreshed
                 // the database and the next navigation reads the updated response.
             }
