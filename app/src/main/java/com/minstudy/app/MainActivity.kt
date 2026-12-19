@@ -447,7 +447,7 @@ private class StudyApi(private val context: Context) {
             return 0
         } catch (e: Exception) {
             // Only an explicit authentication rejection means activation is needed.
-            val status = Regex("""HTTP\\s+(\\d{3})""").find(e.message.orEmpty())
+            val status = Regex("""HTTP\s+(\d{3})""").find(e.message.orEmpty())
                 ?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (status != 401 && status != 403) {
                 val statusLabel = status?.let { " (HTTP " + it + ")" } ?: ""
