@@ -44,7 +44,13 @@ private data class CacheEntry(
 @Composable
 internal fun CacheManagerScreen(
     batches: List<BatchInfo>,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onImportedBatch: (BatchInfo) -> Unit,
+    syncActive: Boolean,
+    syncBatchId: String,
+    syncMessage: String,
+    syncCompleted: Int,
+    syncTotal: Int
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -64,18 +70,14 @@ internal fun CacheManagerScreen(
 
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            val targetBatch = batches.firstOrNull { it.id == selectedBatch }
-            if (targetBatch == null) {
-                message = "Select the batch this cache belongs to first."
-            } else {
-                scope.launch {
-                    busy = true
-                    message = withContext(Dispatchers.IO) {
-                        importBatchCache(context, uri, root, targetBatch)
-                    }
-                    entries = withContext(Dispatchers.IO) { scanCacheEntries(root) }
-                    busy = false
-                }
+            val fallbackBatch = batches.firstOrNull { it.id == selectedBatch }
+            scope.launch {
+                busy = true
+                val result = withContext(Dispatchers.IO) { importBatchCache(context, uri, root, fallbackBatch) }
+                message = result.first
+                result.second?.let(onImportedBatch)
+                entries = withContext(Dispatchers.IO) { scanCacheEntries(root) }
+                busy = false
             }
         }
     }
@@ -122,7 +124,7 @@ internal fun CacheManagerScreen(
             }
             Button(
                 onClick = { importPicker.launch(arrayOf("application/octet-stream", "application/x-sqlite3", "*/*")) },
-                enabled = !busy && selectedBatch.isNotBlank(),
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Default.FolderOpen, null)
@@ -134,6 +136,18 @@ internal fun CacheManagerScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Detected cache files", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Text("${entries.size} found", color = Color(0xFF9AA5BA), fontSize = 12.sp)
+        }
+        if (syncActive) {
+            val percent = if (syncTotal > 0) (syncCompleted * 100 / syncTotal).coerceIn(0, 100) else 0
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202638)), shape = RoundedCornerShape(12.dp)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("Populating " + (batches.firstOrNull { it.id == syncBatchId }?.name ?: "batch") + " cache", style = MaterialTheme.typography.titleSmall)
+                    Text(syncMessage, color = Color(0xFFB9C7DF), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    if (syncTotal > 0) LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("$syncCompleted / $syncTotal responses • $percent%", color = Color(0xFF9AA5BA), style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!busy && entries.isEmpty()) {
@@ -203,28 +217,45 @@ private fun scanCacheEntries(root: File): List<CacheEntry> {
     }?.sortedBy { it.folder.lowercase() } ?: emptyList()
 }
 
-private fun importBatchCache(context: Context, uri: Uri, root: File, batch: BatchInfo): String {
-    val safeName = batch.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(100).ifBlank { batch.id }
-    val targetDir = File(root, safeName)
-    if (!targetDir.exists() && !targetDir.mkdirs()) return "Could not create the batch cache folder."
-    val temp = File(targetDir, "cache.db.importing")
-    val target = File(targetDir, "cache.db")
+private fun importBatchCache(context: Context, uri: Uri, root: File, fallbackBatch: BatchInfo?): Pair<String, BatchInfo?> {
+    if (!root.exists() && !root.mkdirs()) return "Could not create the cache folder." to null
+    val temp = File(root, "cache-import-${System.currentTimeMillis()}.db")
+    var importedBatch: BatchInfo? = null
     return try {
         context.contentResolver.openInputStream(uri)?.use { input ->
             temp.outputStream().use { output -> input.copyTo(output) }
-        } ?: return "Could not read the selected file."
+        } ?: return "Could not read the selected file." to null
         SQLiteDatabase.openDatabase(temp.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
             val tableExists = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='api_responses'", null).use { it.moveToFirst() }
             if (!tableExists) throw IllegalArgumentException("This is not a Mine Study cache database (api_responses table missing).")
             db.execSQL("CREATE TABLE IF NOT EXISTS cache_metadata (metadata_key TEXT PRIMARY KEY NOT NULL, metadata_value TEXT NOT NULL)")
-            db.execSQL("INSERT OR REPLACE INTO cache_metadata(metadata_key, metadata_value) VALUES('batch_id', ?)", arrayOf(batch.id))
+            val metadata = mutableMapOf<String, String>()
+            db.rawQuery("SELECT metadata_key, metadata_value FROM cache_metadata", null).use { cursor ->
+                while (cursor.moveToNext()) metadata[cursor.getString(0)] = cursor.getString(1)
+            }
+            val id = metadata["batch_id"]?.takeIf { it.isNotBlank() } ?: fallbackBatch?.id
+                ?: throw IllegalArgumentException("This cache has no batch ID. Choose an existing batch first, then import again.")
+            val name = metadata["batch_name"]?.takeIf { it.isNotBlank() } ?: fallbackBatch?.name ?: id
+            importedBatch = BatchInfo(id, name)
+            db.execSQL("INSERT OR REPLACE INTO cache_metadata(metadata_key, metadata_value) VALUES('batch_id', ?)", arrayOf(id))
+            db.execSQL("INSERT OR REPLACE INTO cache_metadata(metadata_key, metadata_value) VALUES('batch_name', ?)", arrayOf(name))
         }
-        if (target.exists() && !target.delete()) throw IllegalStateException("Could not replace the existing cache file.")
-        if (!temp.renameTo(target)) throw IllegalStateException("Could not install the imported cache file.")
-        "Imported cache for ${batch.name}. ${scanCacheEntries(root).firstOrNull { it.file == target }?.responses ?: 0} responses detected."
+        val batch = importedBatch!!
+        val safeName = batch.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(100).ifBlank { batch.id }
+        val targetDir = File(root, safeName)
+        if (!targetDir.exists() && !targetDir.mkdirs()) throw IllegalStateException("Could not create the batch cache folder.")
+        val target = File(targetDir, "cache.db")
+        val backup = File(targetDir, "cache.db.previous")
+        if (target.exists() && !target.renameTo(backup)) throw IllegalStateException("Could not safely preserve the existing cache.")
+        if (!temp.renameTo(target)) {
+            if (backup.exists()) backup.renameTo(target)
+            throw IllegalStateException("Could not install the imported cache file.")
+        }
+        backup.delete()
+        "Imported cache for ${batch.name}. ${scanCacheEntries(root).firstOrNull { it.file == target }?.responses ?: 0} responses detected." to batch
     } catch (e: Exception) {
         temp.delete()
-        "Import failed: ${e.message ?: "Invalid cache file"}"
+        "Import failed: ${e.message ?: "Invalid cache file"}" to null
     }
 }
 
