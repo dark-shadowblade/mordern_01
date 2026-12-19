@@ -534,7 +534,8 @@ private class StudyApi(private val context: Context) {
         val completed = AtomicInteger(0)
         val total = AtomicInteger(1)
         val failed = AtomicInteger(0)
-        val networkSlots = Semaphore(4)
+        // Keep a bounded pool: more parallel requests reduce round-trip wait without flooding the API.
+        val networkSlots = Semaphore(8)
 
         suspend fun fetch(path: String, label: String, required: Boolean = false, preferCache: Boolean = false): Any? =
             networkSlots.withPermit {
