@@ -237,6 +237,15 @@ private class StudyApi(private val context: Context) {
                 connection?.disconnect()
             }
         }
+        // A cached response remains usable during outages even when a key is present.
+        if (cacheBatchId != null) {
+            BatchApiCache(context).read(cacheBatchId, path)?.let { cached ->
+                val cachedPayload = JSONTokener(cached).nextValue()
+                return@withContext if (cachedPayload is JSONObject && unwrapData) {
+                    cachedPayload.opt("data")?.takeUnless { it == JSONObject.NULL } ?: cachedPayload
+                } else cachedPayload
+            }
+        }
         throw IllegalStateException("Network request failed after 3 attempts: ${lastError?.message ?: "unknown network error"}", lastError)
     }
 
@@ -460,16 +469,29 @@ private class StudyApi(private val context: Context) {
     }
 
     suspend fun syncBatchData(id: String) {
+        // Save the hierarchy and every material category separately. The full
+        // request path (including type=) is the SQLite cache key.
         val subjects = list(get("/batch/" + id + "/subject"), "subjects")
         for (subject in subjects) {
-            val chapters = list(get("/batch/" + id + "/subject/" + enc(subject.id) + "/chapter"), "chapters")
+            val subjectPath = "/batch/" + id + "/subject/" + enc(subject.id)
+            val chapters = list(get(subjectPath + "/chapter"), "chapters")
             for (chapter in chapters) {
-                for (contentType in listOf("videos", "notes", "dpp")) {
-                    runCatching { get("/batch/" + id + "/subject/" + enc(subject.id) + "/chapter/" + enc(chapter.id) + "/content?type=" + enc(contentType)) }
+                val chapterPath = subjectPath + "/chapter/" + enc(chapter.id)
+                for (contentType in listOf("videos", "notes", "DppNotes", "DppVideos")) {
+                    val items = list(get(chapterPath + "/content?type=" + enc(contentType)), "contents")
+                    // Cache lecture detail payloads (including stream URLs) as well,
+                    // so previously listed lessons can be opened after key expiry.
+                    if (contentType == "videos" || contentType == "DppVideos") {
+                        for (item in items) {
+                            runCatching { get(chapterPath + "/content/" + enc(item.id)) }
+                        }
+                    }
                 }
             }
         }
-        context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit().putLong("batch_last_updated_" + id, System.currentTimeMillis()).apply()
+        context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
+            .putLong("batch_last_updated_" + id, System.currentTimeMillis())
+            .apply()
     }
     private fun first(obj: JSONObject, vararg keys: String): String? =
         keys.firstNotNullOfOrNull { key -> obj.optString(key).takeIf { it.isNotBlank() && it != "null" } }
