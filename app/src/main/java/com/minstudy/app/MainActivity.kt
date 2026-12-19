@@ -1125,9 +1125,21 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
             try {
                 val detailPath = "/batch/" + api.batchId + "/subject/" + enc(selectedSubject!!.id) +
                     "/chapter/" + enc(selectedChapter!!.id) + "/content/" + enc(item.id)
-                val detail = api.get(detailPath)
-                val stream = findStreamUrl(detail)
-                if (stream.isNullOrBlank()) throw IllegalStateException("No playable video URL was returned.")
+
+                // The saved lecture-list response is itself a valid cache source.
+                // Some API versions include a playable URL/baseUrl in each item;
+                // use it before requesting a separate detail endpoint.
+                val listStream = findStreamUrl(item.raw)
+                val stream = listStream ?: run {
+                    val detail = api.get(detailPath)
+                    findStreamUrl(detail)
+                }
+                if (stream.isNullOrBlank()) {
+                    throw IllegalStateException(
+                        if (api.apiKey.isBlank()) "This lecture's cached list has no playable URL and its detail response is not cached. Connect to the internet and add a fresh key once to cache this lecture."
+                        else "No playable video URL was found in the lecture or detail response."
+                    )
+                }
                 currentVideo = stream
                 currentTitle = item.title
                 currentItemIndex = index
@@ -3441,7 +3453,7 @@ private fun formatBytes(value: Long): String {
 private fun findStreamUrl(value: Any?): String? {
     when (value) {
         is JSONObject -> {
-            for (key in listOf("streamUrl", "stream_url", "videoUrl", "video_url", "url")) {
+            for (key in listOf("streamUrl", "stream_url", "videoUrl", "video_url", "baseUrl", "base_url", "url")) {
                 val candidate = value.optString(key)
                 if (candidate.startsWith("https://") || candidate.startsWith("http://")) return candidate
             }
