@@ -121,12 +121,12 @@ object DownloadRepository {
                     val mime = cursor.getString(mimeCol).orEmpty()
                     if (!mime.startsWith("video/") && mime != "application/pdf" &&
                         !name.endsWith(".mp4", true) && !name.endsWith(".pdf", true)) continue
-                    val folder = cursor.getString(pathCol).orEmpty().replace('\\\\', '/')
+                    val folder = cursor.getString(pathCol).orEmpty().replace('\\', '/')
                     val inMineStudy = if (Build.VERSION.SDK_INT >= 29) {
                         folder.trimStart('/').startsWith("Mine Study/", true) ||
                             folder.trimEnd('/').equals("Mine Study", true)
                     } else {
-                        folder.replace('\\\\', '/').contains("/Mine Study/", true)
+                        folder.replace('\\', '/').contains("/Mine Study/", true)
                     }
                     if (!inMineStudy) continue
                     val category = when {
