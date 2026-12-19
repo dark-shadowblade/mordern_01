@@ -183,7 +183,12 @@ private class StudyApi(private val context: Context) {
         val cacheBatchId = Regex("/batch/([^/?]+)").find(path)?.groupValues?.getOrNull(1)
         val requestKey = keyOverride ?: apiKey
         if (requestKey.isBlank() && cacheBatchId != null) {
-            BatchApiCache(context).read(cacheBatchId, path)?.let { cached -> return@withContext JSONTokener(cached).nextValue() }
+            BatchApiCache(context).read(cacheBatchId, path)?.let { cached ->
+                val cachedPayload = JSONTokener(cached).nextValue()
+                return@withContext if (cachedPayload is JSONObject && unwrapData) {
+                    cachedPayload.opt("data")?.takeUnless { it == JSONObject.NULL } ?: cachedPayload
+                } else cachedPayload
+            }
         }
         var lastError: Exception? = null
         repeat(3) { attempt ->
