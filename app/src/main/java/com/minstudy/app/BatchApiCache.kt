@@ -40,15 +40,49 @@ internal class BatchApiCache(private val context: Context) {
         return safe(raw?.takeIf { it.isNotBlank() } ?: batchId)
     }
 
-    private fun databaseFile(batchId: String): File {
+    private fun expectedDatabaseFile(batchId: String): File =
+        File(File(root, batchName(batchId)), "cache.db")
+
+    /**
+     * Locate a cache manually copied into Mine Study/Cache.
+     * Preferred path is the documented Batch Name/cache.db layout. If a user
+     * renamed that folder, a database written by this app can still be matched
+     * through its embedded batch_id metadata.
+     */
+    private fun databaseFile(batchId: String, create: Boolean): File? {
         require(batchId.matches(Regex("[A-Za-z0-9_-]{4,100}"))) { "Invalid batch ID" }
-        return File(File(root, batchName(batchId)), "cache.db").apply {
-            parentFile?.mkdirs()
+        val expected = expectedDatabaseFile(batchId)
+        if (expected.isFile) return expected
+        if (root.isDirectory) {
+            root.listFiles()?.filter { it.isDirectory }?.forEach { folder ->
+                val candidate = File(folder, "cache.db")
+                if (!candidate.isFile) return@forEach
+                val matchesId = runCatching {
+                    SQLiteDatabase.openDatabase(candidate.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                        val hasMetadata = db.rawQuery(
+                            "SELECT name FROM sqlite_master WHERE type='table' AND name='cache_metadata'",
+                            null
+                        ).use { it.moveToFirst() }
+                        if (!hasMetadata) false else db.rawQuery(
+                            "SELECT metadata_value FROM cache_metadata WHERE metadata_key='batch_id' LIMIT 1",
+                            null
+                        ).use { cursor -> cursor.moveToFirst() && cursor.getString(0) == batchId }
+                    }
+                }.getOrDefault(false)
+                if (matchesId) return candidate
+            }
         }
+        if (!create) return null
+        return expected.apply { parentFile?.mkdirs() }
     }
 
-    private fun openDatabase(batchId: String): SQLiteDatabase {
-        val db = SQLiteDatabase.openOrCreateDatabase(databaseFile(batchId), null)
+    private fun openDatabase(batchId: String, create: Boolean = true): SQLiteDatabase? {
+        val file = databaseFile(batchId, create) ?: return null
+        val db = if (file.exists()) {
+            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        } else {
+            SQLiteDatabase.openOrCreateDatabase(file, null)
+        }
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS api_responses (
@@ -71,7 +105,7 @@ internal class BatchApiCache(private val context: Context) {
 
     fun read(batchId: String, path: String): String? {
         return runCatching {
-            openDatabase(batchId).use { db ->
+            openDatabase(batchId, create = false)?.use { db ->
                 db.rawQuery(
                     "SELECT response_json FROM api_responses WHERE request_path = ? LIMIT 1",
                     arrayOf(path)
@@ -84,7 +118,12 @@ internal class BatchApiCache(private val context: Context) {
 
     fun write(batchId: String, path: String, responseJson: String) {
         runCatching {
-            openDatabase(batchId).use { db ->
+            openDatabase(batchId)?.use { db ->
+                val identity = ContentValues().apply {
+                    put("metadata_key", "batch_id")
+                    put("metadata_value", batchId)
+                }
+                db.insertWithOnConflict("cache_metadata", null, identity, SQLiteDatabase.CONFLICT_REPLACE)
                 val values = ContentValues().apply {
                     put("request_path", path)
                     put("response_json", responseJson)
@@ -112,11 +151,17 @@ internal class BatchApiCache(private val context: Context) {
 
     fun responseCount(batchId: String): Int {
         return runCatching {
-            openDatabase(batchId).use { db ->
+            openDatabase(batchId, create = false)?.use { db ->
                 db.rawQuery("SELECT COUNT(*) FROM api_responses", null).use { cursor ->
                     if (cursor.moveToFirst()) cursor.getInt(0) else 0
                 }
-            }
+            } ?: 0
         }.getOrDefault(0)
     }
+
+    /** True when a compatible cache.db has been manually copied for this batch. */
+    fun hasCache(batchId: String): Boolean =
+        runCatching { databaseFile(batchId, create = false)?.isFile == true && responseCount(batchId) > 0 }
+            .getOrDefault(false)
+
 }
