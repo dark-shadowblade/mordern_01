@@ -143,6 +143,18 @@ class MainActivity : ComponentActivity() {
         requestStartupPermissions()
     }
 
+    private var notificationPermissionRequested = false
+
+    override fun onResume() {
+        super.onResume()
+        if (Build.VERSION.SDK_INT >= 33 && !notificationPermissionRequested &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionRequested = true
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7103)
+        }
+    }
+
     private fun requestStartupPermissions() {
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
             runCatching {
@@ -152,9 +164,6 @@ class MainActivity : ComponentActivity() {
             }
         } else if (Build.VERSION.SDK_INT < 30 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 7102)
-        }
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7103)
         }
     }
 }
