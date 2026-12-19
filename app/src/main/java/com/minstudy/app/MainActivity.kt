@@ -912,7 +912,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 loadLectureResources(item)
                 screen = "player"
             } catch (e: Exception) {
-                error = e.message ?: "Unable to open lesson"
+                error = if (api.apiKey.isBlank()) "No saved lecture response is available. Generate a new API key in Settings to load this lecture." else (e.message ?: "Unable to open lesson")
             } finally {
                 busy = false
             }
@@ -998,7 +998,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 loadedContentsBatch = ""
                 screen = "home"
             } catch (e: Exception) {
-                error = e.message ?: "Could not open this batch"
+                error = if (api.apiKey.isBlank()) "Your API key has expired or is missing. Generate a new key in Settings to add this batch." else (e.message ?: "Could not open this batch")
             } finally { busy = false }
         }
     }
@@ -1167,7 +1167,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                 throw e
             } catch (e: Exception) {
                 if (generation == batchSearchGeneration) {
-                    batchSearchError = e.message ?: "Batch search failed"
+                    batchSearchError = if (api.apiKey.isBlank()) "Your API key has expired or is missing. Generate a new key in Settings to search batches." else (e.message ?: "Batch search failed")
                 }
             } finally {
                 if (generation == batchSearchGeneration) batchSearchLoading = false
