@@ -144,33 +144,15 @@ internal class BatchApiCache(private val context: Context) {
         runCatching {
             synchronized(writeLock) {
                 openDatabase(batchId)?.use { db ->
-                    val batchName = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
-                        .getStringSet("saved_batch_info", emptySet())
-                        ?.firstNotNullOfOrNull { raw ->
-                            runCatching { JSONObject(raw).takeIf { it.optString("id") == batchId }?.optString("name") }.getOrNull()
-                        }?.takeIf { it.isNotBlank() } ?: batchId
-                    db.beginTransaction()
-                    try {
-                        fun putMetadata(key: String, value: String) {
-                            val values = ContentValues().apply {
-                                put("metadata_key", key)
-                                put("metadata_value", value)
-                            }
-                            db.insertWithOnConflict("cache_metadata", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-                        }
-                        putMetadata("batch_id", batchId)
-                        putMetadata("batch_name", batchName)
-                        val values = ContentValues().apply {
-                            put("request_path", path)
-                            put("response_json", responseJson)
-                            put("updated_at", System.currentTimeMillis())
-                        }
-                        db.insertWithOnConflict("api_responses", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-                        putMetadata("last_response_saved_at", System.currentTimeMillis().toString())
-                        db.setTransactionSuccessful()
-                    } finally {
-                        db.endTransaction()
+                    // Batch identity is written once by ensureBatchCache().
+                    // Keep each response write to one indexed upsert; avoid
+                    // repeatedly parsing preferences and updating metadata rows.
+                    val values = ContentValues().apply {
+                        put("request_path", path)
+                        put("response_json", responseJson)
+                        put("updated_at", System.currentTimeMillis())
                     }
+                    db.insertWithOnConflict("api_responses", null, values, SQLiteDatabase.CONFLICT_REPLACE)
                 }
             }
         }
