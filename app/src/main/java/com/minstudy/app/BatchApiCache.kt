@@ -103,6 +103,17 @@ internal class BatchApiCache(private val context: Context) {
         return db
     }
 
+    /** Create the per-batch SQLite file as soon as the batch is added. */
+    fun ensureBatchCache(batchId: String) {
+        openDatabase(batchId, create = true)?.use { db ->
+            val identity = ContentValues().apply {
+                put("metadata_key", "batch_id")
+                put("metadata_value", batchId)
+            }
+            db.insertWithOnConflict("cache_metadata", null, identity, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
     fun read(batchId: String, path: String): String? {
         return runCatching {
             openDatabase(batchId, create = false)?.use { db ->
