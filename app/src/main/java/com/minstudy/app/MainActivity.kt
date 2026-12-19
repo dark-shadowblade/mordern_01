@@ -239,11 +239,13 @@ private class StudyApi(private val context: Context) {
                 }
                 // Match browser response.json(): the API may return an object or array.
                 val payload = JSONTokener(body).nextValue()
+                if (payload is JSONObject && payload.has("success") && !payload.optBoolean("success", true)) {
+                    throw IllegalStateException(payload.optString("message", "API returned an error"))
+                }
+                // Only persist a successfully parsed, successful API response;
+                // malformed/error envelopes must never replace a good cache entry.
                 if (cacheBatchId != null) cache?.write(cacheBatchId, path, body)
                 if (payload is JSONObject) {
-                    if (payload.has("success") && !payload.optBoolean("success", true)) {
-                        throw IllegalStateException(payload.optString("message", "API returned an error"))
-                    }
                     return@withContext if (unwrapData) payload.opt("data")?.takeUnless { it == JSONObject.NULL } ?: payload else payload
                 }
                 return@withContext payload
