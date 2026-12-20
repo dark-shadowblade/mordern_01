@@ -1310,6 +1310,43 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
             .apply()
     }
 
+    fun resyncSubject(batchId: String, subject: StudyItem) {
+        if (api.apiKey.isBlank()) {
+            keyStatus = "Generate a new API key, then paste it here to resync this subject."
+            showSettings = true
+            return
+        }
+        if (!hasValidatedInternet(context)) {
+            Toast.makeText(context, "Check your internet connection, then try resyncing again.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (cacheSyncActive || subjectSyncActive) return
+        scope.launch {
+            subjectSyncActive = true
+            subjectSyncBatchId = batchId
+            subjectSyncId = subject.id
+            subjectSyncMessage = "Starting " + subject.title + " resync..."
+            subjectSyncCompleted = 0
+            subjectSyncTotal = 0
+            try {
+                api.batchId = batchId
+                api.syncBatchData(batchId, knownSubjects = listOf(subject), subjectSyncId = subject.id) { message, completed, total ->
+                    subjectSyncMessage = message
+                    subjectSyncCompleted = completed
+                    subjectSyncTotal = total
+                }
+                val syncedAt = context.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
+                    .getLong("subject_last_updated_" + batchId + "_" + subject.id, 0L)
+                Toast.makeText(context, if (syncedAt > 0L) subject.title + " resync completed." else subject.title + " cache is incomplete. Check Cache Manager.", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                subjectSyncMessage = "Resync incomplete: " + (e.message ?: "Some requests failed")
+                Toast.makeText(context, subjectSyncMessage, Toast.LENGTH_LONG).show()
+            } finally {
+                subjectSyncActive = false
+            }
+        }
+    }
+
     fun resyncBatch(id: String) {
         if (api.apiKey.isBlank()) {
             apiKey = ""
