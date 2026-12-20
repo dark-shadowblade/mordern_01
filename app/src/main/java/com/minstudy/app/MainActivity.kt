@@ -1956,7 +1956,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                                 showSubjectStars = true,
                                 starredSubjectIds = starredSubjectIds,
                                 onToggleStar = ::toggleSubjectStar,
-                                subjectSyncBatchId = batch,
+                                currentBatchId = batch,
                                 subjectSyncActive = subjectSyncActive,
                                 subjectSyncId = subjectSyncId,
                                 subjectSyncCompleted = subjectSyncCompleted,
@@ -2161,7 +2161,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                             }
                         }
                     }
-                    "subjects" -> ItemList("Subjects", subjects, busy, error, showSubjectStars = true, starredSubjectIds = starredSubjectIds, onToggleStar = ::toggleSubjectStar, subjectSyncBatchId = batch, subjectSyncActive = subjectSyncActive, subjectSyncId = subjectSyncId, subjectSyncCompleted = subjectSyncCompleted, subjectSyncTotal = subjectSyncTotal, onSubjectResync = { subject -> resyncSubject(batch, subject) }, onSelect = { loadChapters(it) }, onRetry = { loadSubjects() })
+                    "subjects" -> ItemList("Subjects", subjects, busy, error, showSubjectStars = true, starredSubjectIds = starredSubjectIds, onToggleStar = ::toggleSubjectStar, currentBatchId = batch, subjectSyncActive = subjectSyncActive, subjectSyncId = subjectSyncId, subjectSyncCompleted = subjectSyncCompleted, subjectSyncTotal = subjectSyncTotal, onSubjectResync = { subject -> resyncSubject(batch, subject) }, onSelect = { loadChapters(it) }, onRetry = { loadSubjects() })
                     "chapters" -> {
                         Text(selectedSubject?.title ?: "Chapters", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         ItemList("Chapters", chapters, busy, error, onSelect = { loadContents(it) }, onRetry = { selectedSubject?.let { s -> loadChapters(s) } })
@@ -2571,7 +2571,7 @@ private fun ItemList(
     showSubjectStars: Boolean = false,
     starredSubjectIds: Set<String> = emptySet(),
     onToggleStar: (StudyItem) -> Unit = {},
-    subjectSyncBatchId: String = "",
+    currentBatchId: String = "",
     subjectSyncActive: Boolean = false,
     subjectSyncId: String = "",
     subjectSyncCompleted: Int = 0,
@@ -2680,8 +2680,9 @@ private fun ItemList(
                         shape = RoundedCornerShape(15.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF171D2A))
                     ) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Row(
-                            Modifier.fillMaxWidth().padding(10.dp),
+                            Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -2770,6 +2771,45 @@ private fun ItemList(
                             } else {
                                 Icon(Icons.Default.ArrowForward, null, tint = Color(0xFF69758A), modifier = Modifier.size(17.dp))
                             }
+                        }
+                        if (showSubjectStars && onSubjectResync != null) {
+                            val lastSync = itemContext.getSharedPreferences("mine_study", Context.MODE_PRIVATE)
+                                .getLong("subject_last_updated_" + currentBatchId + "_" + item.id, 0L)
+                            val isSyncingThis = subjectSyncActive && subjectSyncId == item.id && subjectSyncBatchId == currentBatchId
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        if (lastSync > 0L) "Last sync: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastSync)) else "Last sync: Never",
+                                        color = Color(0xFF9AA5BA), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isSyncingThis) {
+                                        val percent = if (subjectSyncTotal > 0) (subjectSyncCompleted * 100 / subjectSyncTotal).coerceIn(0, 100) else 0
+                                        LinearProgressIndicator(
+                                            progress = { if (subjectSyncTotal > 0) (subjectSyncCompleted.toFloat() / subjectSyncTotal).coerceIn(0f, 1f) else 0f },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Text("$percent% • " + subjectSyncMessage, color = Color(0xFFB5A9FF), style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { onSubjectResync(item) },
+                                    enabled = !subjectSyncActive,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(36.dp),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    if (isSyncingThis) {
+                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(if (subjectSyncTotal > 0) ((subjectSyncCompleted * 100 / subjectSyncTotal).coerceIn(0, 100)).toString() + "%" else "…", style = MaterialTheme.typography.labelSmall)
+                                    } else {
+                                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Resync", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
                         }
                     }
                 }
