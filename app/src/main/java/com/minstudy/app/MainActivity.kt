@@ -462,11 +462,18 @@ private class StudyApi(private val context: Context) {
                     (retry?.let { " The server says to retry after: $it." } ?: " Wait before trying again.") +
                     (detail?.let { " Server: $it" } ?: "")
             }
-            status != null && status in 500..599 -> "The API server is temporarily failing (HTTP $status). This is not proof that your key is invalid; try again later." + (detail?.let { " Server: $it" } ?: "")
-            null -> if (raw.contains("timeout", true)) "The key check timed out. Check your connection and try again. Details: $raw"
-                else if (raw.contains("UnknownHost", true) || raw.contains("Unable to resolve host", true)) "Could not reach the API server. Check your internet connection. Details: $raw"
-                else "Could not verify the API key because of a network or response error. Details: $raw"
-            else -> "The API returned HTTP $status while checking the key." + (detail?.let { " Server: $it" } ?: "")
+            else -> when {
+                status != null && status in 500..599 ->
+                    "The API server is temporarily failing (HTTP $status). This is not proof that your key is invalid; try again later." + (detail?.let { " Server: $it" } ?: "")
+                status == null && raw.contains("timeout", true) ->
+                    "The key check timed out. Check your connection and try again. Details: $raw"
+                status == null && (raw.contains("UnknownHost", true) || raw.contains("Unable to resolve host", true)) ->
+                    "Could not reach the API server. Check your internet connection. Details: $raw"
+                status == null ->
+                    "Could not verify the API key because of a network or response error. Details: $raw"
+                else ->
+                    "The API returned HTTP $status while checking the key." + (detail?.let { " Server: $it" } ?: "")
+            }
         }
     }
 
