@@ -571,6 +571,7 @@ private class StudyApi(private val context: Context) {
     suspend fun syncBatchData(
         id: String,
         knownSubjects: List<StudyItem>? = null,
+        subjectSyncId: String? = null,
         onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }
     ) {
         val completed = AtomicInteger(0)
@@ -693,8 +694,13 @@ private class StudyApi(private val context: Context) {
             completed.get(),
             total.get().coerceAtLeast(completed.get())
         )
-        if (failed.get() == 0 && missingVideoUrls == 0) context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
-            .putLong("batch_last_updated_" + id, System.currentTimeMillis()).apply()
+        if (failed.get() == 0 && missingVideoUrls == 0) {
+            val now = System.currentTimeMillis()
+            context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit().apply {
+                if (subjectSyncId.isNullOrBlank()) putLong("batch_last_updated_" + id, now)
+                else putLong("subject_last_updated_" + id + "_" + subjectSyncId, now)
+            }.apply()
+        }
     }
     private fun first(obj: JSONObject, vararg keys: String): String? =
         keys.firstNotNullOfOrNull { key -> obj.optString(key).takeIf { it.isNotBlank() && it != "null" } }
@@ -786,6 +792,12 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
     var cacheSyncMessage by remember { mutableStateOf("Preparing cache") }
     var cacheSyncCompleted by remember { mutableIntStateOf(0) }
     var cacheSyncTotal by remember { mutableIntStateOf(0) }
+    var subjectSyncActive by remember { mutableStateOf(false) }
+    var subjectSyncBatchId by remember { mutableStateOf("") }
+    var subjectSyncId by remember { mutableStateOf("") }
+    var subjectSyncMessage by remember { mutableStateOf("") }
+    var subjectSyncCompleted by remember { mutableIntStateOf(0) }
+    var subjectSyncTotal by remember { mutableIntStateOf(0) }
 
     fun promptForFreshKeyIfMissing() {
         if (api.apiKey.isBlank() && hasValidatedInternet(context)) {
