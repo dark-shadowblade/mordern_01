@@ -646,10 +646,33 @@ private class StudyApi(private val context: Context) {
         coroutineScope {
             detailPaths.map { (_, item, path) ->
                 async {
-                    val detail = fetch(path, "Opening ${item.title} • saving lecture URL", preferCache = true)
-                    if (detail != null && findStreamUrl(detail).isNullOrBlank()) {
+                    var detail: Any? = null
+                    var streamUrl: String? = null
+                    // Retry an unavailable/malformed lecture detail a few times with
+                    // increasing pauses. First use cache; subsequent attempts refresh
+                    // from the server so a bad cached detail cannot block recovery.
+                    val retryDelaysMs = listOf(2_000L, 5_000L, 10_000L, 20_000L)
+                    for (attempt in 0..retryDelaysMs.size) {
+                        detail = fetch(
+                            path,
+                            "Opening ${item.title} • saving lecture URL" +
+                                if (attempt == 0) "" else " • retry ${attempt}/${retryDelaysMs.size}",
+                            preferCache = attempt == 0
+                        )
+                        streamUrl = detail?.let(::findStreamUrl)?.takeIf { it.isNotBlank() }
+                        if (streamUrl != null) break
+                        if (attempt < retryDelaysMs.size) {
+                            onProgress(
+                                "Retrying lecture URL: ${item.title} (${attempt + 1}/${retryDelaysMs.size})",
+                                completed.get(),
+                                total.get()
+                            )
+                            delay(retryDelaysMs[attempt])
+                        }
+                    }
+                    if (streamUrl.isNullOrBlank()) {
                         failed.incrementAndGet()
-                        onProgress("Lecture URL missing: ${item.title}", completed.get(), total.get())
+                        onProgress("Lecture URL still unavailable: ${item.title}", completed.get(), total.get())
                     }
                 }
             }.awaitAll()
