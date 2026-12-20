@@ -1956,6 +1956,12 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                                 showSubjectStars = true,
                                 starredSubjectIds = starredSubjectIds,
                                 onToggleStar = ::toggleSubjectStar,
+                                subjectSyncBatchId = batch,
+                                subjectSyncActive = subjectSyncActive,
+                                subjectSyncId = subjectSyncId,
+                                subjectSyncCompleted = subjectSyncCompleted,
+                                subjectSyncTotal = subjectSyncTotal,
+                                onSubjectResync = { subject -> resyncSubject(batch, subject) },
                                 onSelect = { loadChapters(it) },
                                 onRetry = { loadSubjects() }
                             )
@@ -2155,7 +2161,7 @@ private fun MineStudyApp(latestUpdateVersion: Long) {
                             }
                         }
                     }
-                    "subjects" -> ItemList("Subjects", subjects, busy, error, showSubjectStars = true, starredSubjectIds = starredSubjectIds, onToggleStar = ::toggleSubjectStar, onSelect = { loadChapters(it) }, onRetry = { loadSubjects() })
+                    "subjects" -> ItemList("Subjects", subjects, busy, error, showSubjectStars = true, starredSubjectIds = starredSubjectIds, onToggleStar = ::toggleSubjectStar, subjectSyncBatchId = batch, subjectSyncActive = subjectSyncActive, subjectSyncId = subjectSyncId, subjectSyncCompleted = subjectSyncCompleted, subjectSyncTotal = subjectSyncTotal, onSubjectResync = { subject -> resyncSubject(batch, subject) }, onSelect = { loadChapters(it) }, onRetry = { loadSubjects() })
                     "chapters" -> {
                         Text(selectedSubject?.title ?: "Chapters", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         ItemList("Chapters", chapters, busy, error, onSelect = { loadContents(it) }, onRetry = { selectedSubject?.let { s -> loadChapters(s) } })
@@ -2565,9 +2571,16 @@ private fun ItemList(
     showSubjectStars: Boolean = false,
     starredSubjectIds: Set<String> = emptySet(),
     onToggleStar: (StudyItem) -> Unit = {},
+    subjectSyncBatchId: String = "",
+    subjectSyncActive: Boolean = false,
+    subjectSyncId: String = "",
+    subjectSyncCompleted: Int = 0,
+    subjectSyncTotal: Int = 0,
+    onSubjectResync: ((StudyItem) -> Unit)? = null,
     onSelect: (StudyItem) -> Unit, onRetry: () -> Unit
 ) {
     var searchQuery by remember(heading) { mutableStateOf("") }
+    val itemContext = LocalContext.current
     val searchable = heading == "Chapters" || showThumbnails
     val visibleItems = remember(items, searchQuery, starredSubjectIds, showSubjectStars) {
         val filtered = if (searchQuery.isBlank()) items else items.filter {
