@@ -265,9 +265,8 @@ private class StudyApi(private val context: Context) {
                 val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
                     val retryAfter = connection.getHeaderField("Retry-After")?.trim().orEmpty()
-                    val message = "HTTP $code" +
-                        (if (retryAfter.isNotBlank()) " (Retry-After: $retryAfter)" else "") +
-                        ": $body"
+                    val message = "HTTP $code: $body" +
+                        (if (retryAfter.isNotBlank()) " [Retry-After: $retryAfter]" else "")
                     // Do not hammer the API after a rate-limit response. Surface
                     // the server's retry guidance immediately instead.
                     if (code == 429) throw IllegalStateException(message)
@@ -441,9 +440,9 @@ private class StudyApi(private val context: Context) {
 
     private fun explainKeyFailure(error: Throwable, afterActivation: Boolean = false): String {
         val raw = error.message?.takeIf { it.isNotBlank() } ?: "No additional error details were returned."
-        val match = Regex("""HTTP\\s+(\\d{3})""").find(raw)
+        val match = Regex("""HTTP\s+(\d{3})""").find(raw)
         val status = match?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val body = if (match != null) raw.substring(match.range.last + 1).trim().removePrefix(":").trim() else raw
+        val body = if (match != null) raw.substring(match.range.last + 1).trim().removePrefix(":").trim().substringBefore(" [Retry-After:").trim() else raw
         val serverMessage = runCatching {
             val json = JSONObject(body)
             listOf("message", "error", "detail", "description", "reason")
@@ -458,12 +457,12 @@ private class StudyApi(private val context: Context) {
             404 -> "The key check endpoint or requested resource was not found (HTTP 404). This does not by itself mean the key is invalid." + (detail?.let { " Server: $it" } ?: "")
             408 -> "The server timed out while checking the key (HTTP 408). Try again later." + (detail?.let { " Server: $it" } ?: "")
             429 -> {
-                val retry = Regex("""(?i)Retry-After:\\s*([^:}]+)""").find(raw)?.groupValues?.getOrNull(1)?.trim()
+                val retry = Regex("""(?i)Retry-After:\s*([^]}]+)""").find(raw)?.groupValues?.getOrNull(1)?.trim()
                 "The API rate limit has been reached (HTTP 429)." +
                     (retry?.let { " The server says to retry after: $it." } ?: " Wait before trying again.") +
                     (detail?.let { " Server: $it" } ?: "")
             }
-            in 500..599 -> "The API server is temporarily failing (HTTP $status). This is not proof that your key is invalid; try again later." + (detail?.let { " Server: $it" } ?: "")
+            status != null && status in 500..599 -> "The API server is temporarily failing (HTTP $status). This is not proof that your key is invalid; try again later." + (detail?.let { " Server: $it" } ?: "")
             null -> if (raw.contains("timeout", true)) "The key check timed out. Check your connection and try again. Details: $raw"
                 else if (raw.contains("UnknownHost", true) || raw.contains("Unable to resolve host", true)) "Could not reach the API server. Check your internet connection. Details: $raw"
                 else "Could not verify the API key because of a network or response error. Details: $raw"
@@ -488,7 +487,6 @@ private class StudyApi(private val context: Context) {
             val status = Regex("""HTTP\s+(\d{3})""").find(e.message.orEmpty())
                 ?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (status != 401 && status != 403) {
-                val statusLabel = status?.let { " (HTTP " + it + ")" } ?: ""
                 throw IllegalStateException(explainKeyFailure(e), e)
             }
         }
