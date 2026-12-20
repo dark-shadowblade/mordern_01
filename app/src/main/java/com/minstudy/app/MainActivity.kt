@@ -576,6 +576,7 @@ private class StudyApi(private val context: Context) {
         val completed = AtomicInteger(0)
         val total = AtomicInteger(1)
         val failed = AtomicInteger(0)
+        val fetchedVideoUrls = AtomicInteger(0)
         // Keep API sync deliberately gentle to reduce rate-limit and key-failure risk.
         val networkSlots = Semaphore(2)
 
@@ -661,7 +662,11 @@ private class StudyApi(private val context: Context) {
                             countFailure = false
                         )
                         streamUrl = detail?.let(::findStreamUrl)?.takeIf { it.isNotBlank() }
-                        if (streamUrl != null) break
+                        if (streamUrl != null) {
+                            fetchedVideoUrls.incrementAndGet()
+                            onProgress("Lecture URL saved: ${item.title} (${fetchedVideoUrls.get()}/${detailPaths.size})", completed.get(), total.get())
+                            break
+                        }
                         if (attempt < retryDelaysMs.size) {
                             onProgress(
                                 "Retrying lecture URL: ${item.title} (${attempt + 1}/${retryDelaysMs.size})",
@@ -679,12 +684,16 @@ private class StudyApi(private val context: Context) {
             }.awaitAll()
         }
 
+        val expectedVideoUrls = detailPaths.size
+        val savedVideoUrls = fetchedVideoUrls.get()
+        val missingVideoUrls = (expectedVideoUrls - savedVideoUrls).coerceAtLeast(0)
         onProgress(
-            if (failed.get() == 0) "Cache complete" else "Cache incomplete: ${failed.get()} requests or lecture URLs unavailable",
+            if (failed.get() == 0 && missingVideoUrls == 0) "Cache complete • lecture URLs $savedVideoUrls/$expectedVideoUrls"
+            else "Cache incomplete • lecture URLs $savedVideoUrls/$expectedVideoUrls • $missingVideoUrls missing • ${failed.get()} requests or URLs unavailable",
             completed.get(),
             total.get().coerceAtLeast(completed.get())
         )
-        if (failed.get() == 0) context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
+        if (failed.get() == 0 && missingVideoUrls == 0) context.getSharedPreferences("mine_study", Context.MODE_PRIVATE).edit()
             .putLong("batch_last_updated_" + id, System.currentTimeMillis()).apply()
     }
     private fun first(obj: JSONObject, vararg keys: String): String? =
