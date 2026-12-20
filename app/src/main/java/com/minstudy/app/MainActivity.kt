@@ -579,7 +579,7 @@ private class StudyApi(private val context: Context) {
         // Keep API sync deliberately gentle to reduce rate-limit and key-failure risk.
         val networkSlots = Semaphore(2)
 
-        suspend fun fetch(path: String, label: String, required: Boolean = false, preferCache: Boolean = false): Any? =
+        suspend fun fetch(path: String, label: String, required: Boolean = false, preferCache: Boolean = false, countFailure: Boolean = true): Any? =
             networkSlots.withPermit {
                 val expected = total.incrementAndGet()
                 onProgress(label, completed.get(), expected)
@@ -591,7 +591,7 @@ private class StudyApi(private val context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    failed.incrementAndGet()
+                    if (countFailure) failed.incrementAndGet()
                     val done = completed.incrementAndGet()
                     onProgress("$label (unavailable)", done, total.get())
                     if (required) throw e
@@ -657,7 +657,8 @@ private class StudyApi(private val context: Context) {
                             path,
                             "Opening ${item.title} • saving lecture URL" +
                                 if (attempt == 0) "" else " • retry ${attempt}/${retryDelaysMs.size}",
-                            preferCache = attempt == 0
+                            preferCache = attempt == 0,
+                            countFailure = false
                         )
                         streamUrl = detail?.let(::findStreamUrl)?.takeIf { it.isNotBlank() }
                         if (streamUrl != null) break
